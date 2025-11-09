@@ -1,0 +1,1552 @@
+# 🔥 ПРОМПТ: Emergency Production Fix & Full UI/UX Refactoring v6.6
+
+## 🚨 КРИТИЧЕСКИЙ АУДИТ КОДА OneShotProject4
+
+Ты — ведущий инженер по восстановлению production-систем. Твоя задача — **провести полный аудит реального кода** https://github.com/thstt18-ai/OneShotProject4 и устранить **все** ошибки, включая:
+- **>60% нерабочих кнопок** в Telegram UI (только 1/42 работает)
+- **Дублирование дашбордов** (Flask 5000 + FastAPI 8080)
+- **Несогласованность состояний** между модулями
+- **Отсутствие graceful degradation**
+- **Нет реальной интеграции** с TaskPay/Toloka
+- **Нет anti-ban защиты**
+
+**Цель**: 100% рабочий UI, единый дашборд, стабильная удаленная работа, 0 банов.
+
+---
+
+## 📋 ФАЗА 0: Установка и первичный анализ (2 часа)
+
+### Задача 0.1: Клонирование и установка
+```bash
+git clone https://github.com/thstt18-ai/OneShotProject4.git 
+cd OneShotProject4
+python -m venv venv
+source venv/bin/activate
+pip install -r requirements.txt
+# Добавьте:
+pip install playwright python-jose[cryptography] redis pandas
+playwright install chromium
+```
+
+### Задача 0.2: Аудит структуры проекта
+Создай файл `AUDIT_REPORT.md` и зафиксируй:
+
+1. **Список ВСЕХ Python файлов** с оценкой готовности (0-100%):
+   ```markdown
+   | Файл | Строк кода | Статус | Ошибки | Риски |
+   |------|-----------|--------|--------|-------|
+   | telegram/keyboards.py | 450 | 30% | Нет callback_data | Все кнопки не работают |
+   | telegram/ui_controller.py | 380 | 40% | Старые handlers | Race conditions |
+   | core/orchestrator.py | 520 | 70% | Нет интеграции с queue | Потеря задач |
+   | agents/arbitrage_agent.py | 290 | 85% | Не использует queue | Блокировка event loop |
+   | web/api.py | 225 | 60% | Дублирует FastAPI | Рассинхронизация данных |
+   | dashboard/app.py | 800 | 90% | Одиночный источник правды | - |
+   ```
+
+2. **Найди дублирование дашбордов**:
+   ```bash
+   find . -name "*dashboard*" -o -name "*panel*" -o -type f -name "*.py" | xargs grep -l "Flask\|FastAPI"
+   ```
+   Создай diff между `web/api.py` и `dashboard/app.py`
+
+3. **Запусти бота и зафиксируй ВСЕ ошибки**:
+   ```bash
+   python main_v6.py 2>&1 | tee logs/startup_errors.log
+   ```
+   Сохрани traceback каждой ошибки инициализации.
+
+### Задача 0.3: Функциональное тестирование UI
+Создай скрипт `tests/ui_audit.py` который:
+```python
+import asyncio
+from aiogram import Bot, Dispatcher
+
+async def audit_all_buttons():
+    """Нажимает каждую кнопку и проверяет ответ"""
+    bot = Bot(token="YOUR_BOT_TOKEN")
+    dp = Dispatcher(bot)
+    
+    # Сканируем все callback_data из keyboards.py
+    all_callbacks = extract_callbacks_from_file("telegram/keyboards.py")
+    
+    results = []
+    for callback_data in all_callbacks:
+        try:
+            # Мокаем callback запрос
+            mock_callback = MockCallback(data=callback_data)
+            handler = dp.callback_query_handlers.get(callback_data)
+            
+            if not handler:
+                results.append(f"❌ {callback_data}: Обработчик не найден")
+            else:
+                await handler(mock_callback)
+                results.append(f"✅ {callback_data}: OK")
+                
+        except Exception as e:
+            results.append(f"❌ {callback_data}: {str(e)}")
+    
+    with open("UI_AUDIT_REPORT.md", "w") as f:
+        f.write("\n".join(results))
+    
+    # Статистика
+    total = len(results)
+    working = sum(1 for r in results if "✅" in r)
+    print(f"Работающих кнопок: {working}/{total} ({working/total*100:.1f}%)")
+
+if __name__ == "__main__":
+    asyncio.run(audit_all_buttons())
+```
+
+**Критерий**: Должен быть полный список из >50% нерабочих кнопок с причинами.
+
+---
+
+## 📋 ФАЗА 1: Устранение ошибок инициализации (3 часа)
+
+### Задача 1.1: Восстановление цепочек зависимостей
+
+**Проблема**: `PlatformManager`, `PaymentHandler`, `Analytics` не инициализируются из-за циклических импортов или отсутствия асинхронности.
+
+**Решение**:
+1. Открой `core/orchestrator.py` и добавь **Dependency Injection**:
+   ```python
+   # ДОБАВИТЬ В НАЧАЛО ФАЙЛА:
+   from typing import Dict, Any, Optional
+   from core.redis_manager import RedisManager
+   from core.security_manager import SecurityManager
+   from core.health_monitor import HealthMonitor
+
+   class Orchestrator:
+       def __init__(self, config: Dict[str, Any]):
+           self.config = config
+           self._managers: Dict[str, Any] = {}
+           self._initialized = False
+           self.health_monitor: Optional[HealthMonitor] = None
+       
+       async def initialize(self):
+           """Строгий порядок инициализации с проверкой зависимостей"""
+           logger.info("🔄 Начинаю инициализацию менеджеров...")
+           
+           # Шаг 1: Redis (все зависят от него)
+           redis_url = self.config.get("task_queue", {}).get("redis_url", "redis://localhost:6379")
+           self._managers['redis'] = await RedisManager.create(redis_url)
+           logger.info("✅ RedisManager инициализирован")
+           
+           # Шаг 2: Security Manager
+           self._managers['security'] = SecurityManager(self._managers['redis'])
+           logger.info("✅ SecurityManager инициализирован")
+           
+           # Шаг 3: Platform Manager (зависит от security)
+           from core.platform_manager import PlatformManager
+           self._managers['platform'] = await PlatformManager.create(
+               self.config.get("platforms", {}), 
+               self._managers['security']
+           )
+           logger.info("✅ PlatformManager инициализирован")
+           
+           # Шаг 4: Payment Handler (зависит от platform)
+           from core.payment_handler import PaymentHandler
+           self._managers['payment'] = PaymentHandler(
+               self._managers['platform'],
+               self._managers['redis']
+           )
+           logger.info("✅ PaymentHandler инициализирован")
+           
+           # Шаг 5: Task Queue
+           from core.task_queue import TaskQueue
+           self._managers['queue'] = TaskQueue(
+               redis_url=redis_url,
+               max_workers=self.config.get("task_queue", {}).get("max_workers", 3)
+           )
+           logger.info("✅ TaskQueue инициализирован")
+           
+           # Шаг 6: Analytics (зависит от всех)
+           from analytics.data_aggregator import DataAggregator
+           self._managers['analytics'] = DataAggregator(self._managers)
+           logger.info("✅ DataAggregator инициализирован")
+           
+           # Шаг 7: Health Monitor
+           self.health_monitor = HealthMonitor(self)
+           logger.info("✅ HealthMonitor инициализирован")
+           
+           self._initialized = True
+           logger.info("🎉 Все менеджеры успешно инициализированы!")
+   ```
+
+2. В `main_v6.py` замени:
+   ```python
+   # НАЙТИ (строки 70-85):
+   orchestrator = EarningOrchestrator()
+   orchestrator.start()
+   
+   # ЗАМЕНИТЬ НА:
+   async def main():
+       # Загрузка конфигурации
+       config_loader = ConfigLoader()
+       config = config_loader.load()
+       
+       # Инициализация оркестратора
+       orchestrator = EarningOrchestrator(config)
+       await orchestrator.initialize()  # Ждет полной инициализации
+       
+       # Запуск системы
+       await orchestrator.start()
+       
+       # Запуск Telegram бота
+       from telegram.ui_controller import start_bot
+       await start_bot(orchestrator)
+   
+   if __name__ == "__main__":
+       asyncio.run(main())
+   ```
+
+### Задача 1.2: Добавление health checks
+
+Создай `core/health_monitor.py`:
+```python
+import asyncio
+from typing import Dict, Any
+import logging
+
+logger = logging.getLogger(__name__)
+
+class HealthMonitor:
+    def __init__(self, orchestrator):
+        self.orch = orchestrator
+        self.status: Dict[str, str] = {}
+        self.is_healthy = False
+    
+    async def check_all(self) -> Dict[str, Any]:
+        """Проверяет каждый менеджер и возвращает статус"""
+        logger.info("🏥 Запуск health check...")
+        
+        checks = {
+            'redis': self._check_redis,
+            'security': self._check_security,
+            'platform': self._check_platform,
+            'payment': self._check_payment,
+            'queue': self._check_queue,
+            'analytics': self._check_analytics,
+        }
+        
+        for name, check_func in checks.items():
+            try:
+                is_healthy = await check_func()
+                self.status[name] = "🟢 Healthy" if is_healthy else "🔴 Unhealthy"
+                logger.debug(f"✅ {name}: {self.status[name]}")
+            except Exception as e:
+                self.status[name] = f"🔴 Error: {str(e)}"
+                logger.error(f"❌ Health check failed for {name}: {e}")
+        
+        self.is_healthy = all("🟢" in s for s in self.status.values())
+        return self.status
+    
+    async def _check_redis(self) -> bool:
+        return await self.orch._managers['redis'].ping()
+    
+    async def _check_security(self) -> bool:
+        # Проверяем шифрование
+        test_data = "test"
+        encrypted = self.orch._managers['security'].encrypt(test_data)
+        decrypted = self.orch._managers['security'].decrypt(encrypted)
+        return decrypted == test_data
+    
+    async def _check_platform(self) -> bool:
+        # Проверяем подключение к хотя бы одной платформе
+        platforms = self.orch._managers['platform'].get_platforms()
+        return len(platforms) > 0
+    
+    async def start_periodic_checks(self, interval: int = 60):
+        """Запуск периодических проверок"""
+        while True:
+            await self.check_all()
+            await asyncio.sleep(interval)
+```
+
+**Критерий**: После запуска `python main_v6.py` должны отсутствовать ошибки `⚠️ X не инициализирован`.
+
+---
+
+## 📋 ФАЗА 2: Полный рефакторинг Telegram UI (8 часов)
+
+### Задача 2.1: Удаление дублирования и фиксация callback_data
+
+**Проблема**: Кнопки не работают из-за пустого `callback_data` или отсутствия обработчиков.
+
+**Решение**:
+
+1. В `telegram/keyboards.py` создай **единый реестр** callback_data:
+   ```python
+   # ДОБАВИТЬ В НАЧАЛО ФАЙЛА telegram/keyboards.py:
+   from enum import Enum
+   import logging
+
+   logger = logging.getLogger(__name__)
+
+   class CallbackRegistry(str, Enum):
+       """ВСЕ callback_data системы. Запрещено использовать строки вручную!"""
+       # Навигация
+       MAIN_MENU = "nav_main"
+       BACK = "nav_back"
+       
+       # Баланс
+       BALANCE_SHOW = "bal_show"
+       BALANCE_REFRESH = "bal_refresh"
+       BALANCE_WITHDRAW = "bal_withdraw"
+       BALANCE_HISTORY = "bal_history"
+       BALANCE_AUTO_ON = "bal_auto_on"
+       BALANCE_AUTO_OFF = "bal_auto_off"
+       
+       # Статистика
+       STATS_TODAY = "stats_today"
+       STATS_WEEK = "stats_week"
+       STATS_MONTH = "stats_month"
+       STATS_ML_PREDICTION = "stats_ml_prediction"
+       STATS_TOP_PLATFORMS = "stats_top_platforms"
+       STATS_HEATMAP = "stats_heatmap"
+       
+       # Агенты
+       AGENT_ARBITRAGE_TOGGLE = "agent_arb_toggle"
+       AGENT_ARBITRAGE_STATS = "agent_arb_stats"
+       AGENT_FACTORY_TOGGLE = "agent_factory_toggle"
+       AGENT_FACTORY_PRODUCTS = "agent_factory_products"
+       AGENT_REPUTATION_TOGGLE = "agent_rep_toggle"
+       AGENT_REPUTATION_RATINGS = "agent_rep_ratings"
+       
+       # Настройки
+       SETTINGS_DAILY_TARGET = "set_daily_target"
+       SETTINGS_SCHEDULE = "set_schedule"
+       SETTINGS_PLATFORM_LIMITS = "set_limits"
+       SETTINGS_NOTIFICATIONS = "set_notifications"
+       SETTINGS_REMOTE_CONSOLE = "set_console"
+       
+       # Система
+       SYSTEM_REFRESH = "sys_refresh"
+       SYSTEM_GET_LOGS = "sys_logs"
+       SYSTEM_CLEAR_QUEUE = "sys_clear_queue"
+       
+       # Emergency
+       EMERGENCY_STATUS = "emergency_status"
+       EMERGENCY_STOP_ALL = "emergency_stop_all"
+       EMERGENCY_WITHDRAW_ALL = "emergency_withdraw"
+       EMERGENCY_UNLOCK = "emergency_unlock"
+       
+       # Mini App
+       OPEN_DASHBOARD = "open_dashboard"
+       
+       def __str__(self):
+           return self.value
+
+   def validate_callback_registry():
+       """Проверяет, что все callback_data уникальны"""
+       values = [member.value for member in CallbackRegistry]
+       duplicates = [v for v in values if values.count(v) > 1]
+       if duplicates:
+           raise ValueError(f"Duplicate callback_data found: {duplicates}")
+       logger.info("✅ CallbackRegistry валидирован, дубликатов нет")
+   
+   # Вызов валидации при импорте
+   validate_callback_registry()
+   ```
+
+2. Перепиши ВСЕ клавиатуры, используя реестр:
+   ```python
+   # ДО:
+   InlineKeyboardButton("💰 Баланс", callback_data="balance_show")
+   
+   # ПОСЛЕ:
+   InlineKeyboardButton(
+       text="💰 Баланс", 
+       callback_data=CallbackRegistry.BALANCE_SHOW
+   )
+   ```
+
+3. Для каждой кнопки добавь **обязательный** обработчик в `telegram/ui_controller.py`:
+   ```python
+   # ДОБАВИТЬ В telegram/ui_controller.py:
+   from aiogram.utils.exceptions import MessageNotModified, BadRequest
+   from telegram.keyboards import CallbackRegistry
+   
+   # Глобальное хранилище последних сообщений для edit
+   last_bot_messages = {}
+   
+   @dp.callback_query_handler(lambda c: c.data == CallbackRegistry.BALANCE_SHOW)
+   async def on_balance_show(callback: types.CallbackQuery):
+       """Показывает текущий баланс по всем платформам"""
+       try:
+           # 1. Показать спиннер
+           await callback.answer("⏳ Загрузка баланса...")
+           
+           # 2. Получить данные из orchestrator
+           data = await orchestrator.get_balances()
+           
+           # 3. Форматировать ответ
+           text = format_balances_message(data)
+           
+           # 4. Обновить сообщение (с debounce защитой)
+           user_id = callback.from_user.id
+           if user_id in last_bot_messages:
+               try:
+                   await last_bot_messages[user_id].edit_text(
+                       text,
+                       reply_markup=keyboards.get_balance_menu(data.get("can_withdraw", False))
+                   )
+               except MessageNotModified:
+                   # Игнорируем, если контент не изменился
+                   pass
+           else:
+               msg = await callback.message.answer(
+                   text,
+                   reply_markup=keyboards.get_balance_menu(data.get("can_withdraw", False))
+               )
+               last_bot_messages[user_id] = msg
+               
+           logger.info(f"📊 Balance shown for user {user_id}")
+           
+       except Exception as e:
+           await callback.answer(f"❌ Ошибка: {str(e)[:50]}", show_alert=True)
+           logger.error(f"Balance show error: {e}", exc_info=True)
+   
+   # Повторить для ВСЕХ 41 callback из CallbackRegistry
+   ```
+
+### Задача 2.2: Реализация состояний кнопок
+
+Добавь в `telegram/keyboards.py` динамическую генерацию:
+```python
+# ДОБАВИТЬ В telegram/keyboards.py:
+
+def get_balance_menu(can_withdraw: bool, auto_withdraw_enabled: bool) -> InlineKeyboardMarkup:
+    """Генерирует меню баланса с учетом состояния"""
+    buttons = [
+        [
+            InlineKeyboardButton(
+                text="🔄 Обновить",
+                callback_data=CallbackRegistry.BALANCE_REFRESH
+            )
+        ]
+    ]
+    
+    # Динамическая кнопка вывода
+    if can_withdraw:
+        buttons.append([
+            InlineKeyboardButton(
+                text="💸 Вывести средства",
+                callback_data=CallbackRegistry.BALANCE_WITHDRAW
+            )
+        ])
+    else:
+        buttons.append([
+            InlineKeyboardButton(
+                text="⏳ Минимум не набран",
+                callback_data="noop"  # Заглушка
+            )
+        ])
+    
+    # Динамическая кнопка авто-вывода
+    auto_text = "🔴 Авто-вывод: ВЫКЛ" if not auto_withdraw_enabled else "🟢 Авто-вывод: ВКЛ"
+    auto_callback = CallbackRegistry.BALANCE_AUTO_ON if not auto_withdraw_enabled else CallbackRegistry.BALANCE_AUTO_OFF
+    
+    buttons.append([
+        InlineKeyboardButton(
+            text=auto_text,
+            callback_data=auto_callback
+        )
+    ])
+    
+    buttons.append([
+        InlineKeyboardButton(
+            text="📜 История",
+            callback_data=CallbackRegistry.BALANCE_HISTORY
+        ),
+        InlineKeyboardButton(
+            text="◀️ Назад",
+            callback_data=CallbackRegistry.MAIN_MENU
+        )
+    ])
+    
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+
+def get_agents_menu(agent_states: dict) -> InlineKeyboardMarkup:
+    """Генерирует меню агентов с текущим статусом"""
+    buttons = []
+    
+    for agent_id, is_active in agent_states.items():
+        status_emoji = "🟢" if is_active else "🔴"
+        callback = CallbackRegistry.AGENT_ARBITRAGE_TOGGLE if "arbitrage" in agent_id else \
+                   CallbackRegistry.AGENT_FACTORY_TOGGLE if "factory" in agent_id else \
+                   CallbackRegistry.AGENT_REPUTATION_TOGGLE
+        
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"{status_emoji} {agent_id.replace('_', ' ').title()}",
+                callback_data=callback
+            ),
+            InlineKeyboardButton(
+                text="📊 Статистика",
+                callback_data=callback.replace("toggle", "stats")
+            )
+        ])
+    
+    buttons.append([
+        InlineKeyboardButton(
+            text="◀️ Назад",
+            callback_data=CallbackRegistry.MAIN_MENU
+        )
+    ])
+    
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+```
+
+### Задача 2.3: Debounce и concurrency
+
+Добавь в `telegram/ui_controller.py`:
+```python
+# ДОБАВИТЬ В telegram/ui_controller.py В НАЧАЛО:
+
+import time
+from collections import defaultdict
+from aiogram.dispatcher.middlewares import BaseMiddleware
+
+class DebounceMiddleware(BaseMiddleware):
+    """Защита от двойных кликов (500ms)"""
+    
+    def __init__(self, delay: float = 0.5):
+        self.delay = delay
+        self.last_action = defaultdict(float)
+        super().__init__()
+    
+    async def on_pre_process_callback_query(self, callback_query: types.CallbackQuery, data: dict):
+        user_id = callback_query.from_user.id
+        now = time.time()
+        
+        if now - self.last_action[user_id] < self.delay:
+            await callback_query.answer("⏳ Слишком быстро, подождите...")
+            raise CancelHandler()  # Останавливаем обработку
+        
+        self.last_action[user_id] = now
+
+class GracefulErrorMiddleware(BaseMiddleware):
+    """Graceful handling для MessageNotModified"""
+    
+    async def on_process_callback_query(self, callback_query: types.CallbackQuery, data: dict):
+        try:
+            await handler(event, data)
+        except MessageNotModified:
+            # Игнорируем, если сообщение не изменилось
+            await callback_query.answer()
+        except BadRequest as e:
+            if "message is not modified" in str(e):
+                await callback_query.answer()
+            else:
+                logger.error(f"BadRequest: {e}")
+                await callback_query.answer("❌ Ошибка обработки", show_alert=True)
+        except Exception as e:
+            logger.error(f"Unhandled error: {e}", exc_info=True)
+            await callback_query.answer("❌ Критическая ошибка", show_alert=True)
+
+# Зарегистрировать middleware
+dp.middleware.setup(DebounceMiddleware())
+dp.middleware.setup(GracefulErrorMiddleware())
+
+# Глобальное хранилище для edit_message
+user_last_messages = {}
+```
+
+### Задача 2.4: Удаление старых handlers
+
+**Найди и удали**:
+```bash
+# Удалить дублирующие файлы:
+rm telegram/bot_controller.py  # Legacy v5.0
+rm telegram/old_keyboards.py    # Если существует
+
+# Удалить из ui_controller.py:
+grep -n "dp.message_handler(commands=" telegram/ui_controller.py
+# Удалить ВСЕ кроме /start и /admin
+
+# Проверить дубликаты callback:
+grep -r "callback_query_handler" telegram/ | wc -l
+# Должно быть ровно 41 (по одному на каждый callback)
+```
+
+---
+
+## 📋 ФАЗА 3: Единый дашборд и Data Aggregation (4 часа)
+
+### Задача 3.1: Удаление дублирования дашбордов
+
+**Решение**:
+1. **Удалить Flask API** (оставить только FastAPI):
+   ```bash
+   rm web/api.py
+   rm web/dashboard.html
+   rm -rf web/templates/  # Если существует
+   ```
+
+2. **Перенести недостающие endpoints в FastAPI** (`dashboard/app.py`):
+
+   ```python
+   # ДОБАВИТЬ В dashboard/app.py:
+   
+   @app.get("/api/strategies")
+   async def get_strategies():
+       """Перенесено из web/api.py - маркетплейс стратегий"""
+       return {
+           "strategies": [
+               {
+                   "id": "conservative",
+                   "name": "Консервативная",
+                   "risk": "low",
+                   "estimated_profit": "2000-2500₽/день",
+                   "users": 1234
+               },
+               {
+                   "id": "aggressive",
+                   "name": "Агрессивная",
+                   "risk": "high",
+                   "estimated_profit": "4000-6000₽/день",
+                   "users": 567
+               },
+               {
+                   "id": "night",
+                   "name": "Ночная",
+                   "risk": "medium",
+                   "estimated_profit": "1500-2000₽/день",
+                   "users": 890
+               },
+               {
+                   "id": "balanced",
+                   "name": "Сбалансированная",
+                   "risk": "medium",
+                   "estimated_profit": "3000-4000₽/день",
+                   "users": 2345
+               }
+           ]
+       }
+   
+   @app.post("/api/schedule")
+   async def save_schedule(data: Dict[str, Any]):
+       """Перенесено из web/api.py - конструктор графика работы"""
+       user_id = data.get("user_id")
+       schedule = data.get("schedule")
+       
+       # Валидация
+       if not user_id or not schedule:
+           raise HTTPException(400, "Missing user_id or schedule")
+       
+       # Сохранение в Redis
+       await redis.set(f"schedule:{user_id}", json.dumps(schedule))
+       
+       return {"status": "success", "message": "Schedule saved"}
+   
+   @app.post("/api/mini-app/init")
+   async def mini_app_init(data: Dict[str, Any]):
+       """Для Telegram Mini App"""
+       user_id = data.get("user_id")
+       token = data.get("token")
+       
+       # Валидация JWT
+       payload = security.verify_jwt(token)
+       if payload.get("user_id") != user_id:
+           raise HTTPException(401, "Invalid token")
+       
+       # Получить данные пользователя
+       stats = await orchestrator.get_user_stats(user_id)
+       
+       return {
+           "user": stats["user"],
+           "balance": stats["balance"],
+           "earnings_today": stats["earnings"]["today"],
+           "current_strategy": stats["strategy"]
+       }
+   ```
+
+3. **Обновить `telegram/mini_app.py`** для использования FastAPI:
+   ```python
+   # ЗАМЕНИТЬ В telegram/mini_app.py:
+   
+   # ДО:
+   self.web_app_url = f"https://{repl_slug}.{repl_owner}.repl.co/dashboard"
+   # Указывает на порт 5000 (Flask)
+   
+   # ПОСЛЕ:
+   self.web_app_url = f"https://{repl_slug}.{repl_owner}.repl.co:8080/dashboard"
+   # Указывает на порт 8080 (FastAPI)
+   ```
+
+### Задача 3.2: Создание единого Data Aggregator
+
+Создай `analytics/data_aggregator.py`:
+```python
+from typing import Dict, Any
+import logging
+
+logger = logging.getLogger(__name__)
+
+class DataAggregator:
+    """Единый источник правды для всех дашбордов и UI"""
+    
+    def __init__(self, managers: Dict[str, Any]):
+        self.managers = managers
+        self.cache = {}  # Кеш на 5 секунд
+    
+    async def get_full_stats(self) -> Dict[str, Any]:
+        """Все метрики системы в одном запросе"""
+        
+        # Кешируем, чтобы не дудосить Redis
+        cache_key = "full_stats"
+        if cache_key in self.cache:
+            return self.cache[cache_key]
+        
+        try:
+            # Параллельные запросы
+            balance_task = self.managers['payment'].get_total_balance()
+            queue_task = self.managers['queue'].get_stats()
+            agents_task = self._get_agents_status()
+            health_task = self.managers['health_monitor'].check_all()
+            
+            # Ждем всех
+            balance, queue_stats, agents_stats, health = await asyncio.gather(
+                balance_task, queue_task, agents_task, health_task
+            )
+            
+            result = {
+                "balance": {
+                    "total_rub": balance,
+                    "today_earnings": await self.managers['payment'].get_today_earnings(),
+                    "platforms": await self.managers['payment'].get_platform_balances(),
+                },
+                "queue": queue_stats,
+                "agents": agents_stats,
+                "health": health,
+                "system": {
+                    "uptime": await self._get_uptime(),
+                    "tasks_completed": await self.managers['queue'].get_completed_count(),
+                    "success_rate": await self.managers['queue'].get_success_rate(),
+                }
+            }
+            
+            # Кеш на 5 секунд
+            self.cache[cache_key] = result
+            asyncio.get_event_loop().call_later(5, lambda: self.cache.pop(cache_key, None))
+            
+            return result
+            
+        except Exception as e:
+            logger.error(f"Failed to get full stats: {e}", exc_info=True)
+            return {"error": str(e)}
+    
+    async def _get_agents_status(self) -> Dict[str, Any]:
+        """Статус всех агентов"""
+        return {
+            "arbitrage": {
+                "is_active": await self.managers['queue'].is_agent_active("arbitrage"),
+                "tasks_processed": await self.managers['queue'].get_agent_stats("arbitrage"),
+            },
+            "factory": {
+                "is_active": await self.managers['queue'].is_agent_active("factory"),
+                "products_created": await self.managers['queue'].get_agent_stats("factory"),
+            },
+            "reputation": {
+                "is_active": await self.managers['queue'].is_agent_active("reputation"),
+                "messages_sent": await self.managers['queue'].get_agent_stats("reputation"),
+            }
+        }
+    
+    async def _get_uptime(self) -> str:
+        """Uptime в читаемом формате"""
+        from datetime import datetime, timedelta
+        # Логика расчета uptime
+        return "12.5 hours"  # Заменить на реальное
+```
+
+**Интеграция в FastAPI**:
+```python
+# ДОБАВИТЬ В dashboard/app.py:
+
+@app.get("/api/stats")
+async def get_stats():
+    """Основной endpoint для всех статистик"""
+    stats = await orchestrator._managers['analytics'].get_full_stats()
+    return stats
+
+@app.get("/health")
+async def health_check():
+    """Health check для Docker/K8s"""
+    health = await orchestrator.health_monitor.check_all()
+    is_healthy = all("🟢" in v for v in health.values())
+    
+    status_code = 200 if is_healthy else 503
+    return {
+        "status": "healthy" if is_healthy else "unhealthy",
+        "checks": health
+    }
+```
+
+---
+
+## 📋 ФАЗА 4: Интеграция распределенной очереди (6 часов)
+
+### Задача 4.1: Подключение Redis и воркеров
+
+**Убедись, что Redis установлен**:
+```bash
+# Ubuntu/Debian
+sudo apt-get install redis-server
+sudo systemctl start redis-server
+
+# Проверить
+redis-cli ping  # Должно вернуть PONG
+```
+
+**Обновить `core/task_queue.py`**:
+```python
+# ДОБАВИТЬ В core/task_queue.py:
+
+import redis.asyncio as redis
+from dataclasses import dataclass
+from enum import IntEnum
+import pickle
+
+class TaskPriority(IntEnum):
+    CRITICAL = 4  # Выплаты
+    HIGH = 3      # Арбитраж
+    MEDIUM = 2    # Генерация
+    LOW = 1       # Аналитика
+
+@dataclass
+class Task:
+    id: str
+    type: str
+    priority: TaskPriority
+    payload: Dict[str, Any]
+    max_retries: int = 3
+    retry_count: int = 0
+
+class RedisQueue:
+    """Redis-backed distributed queue"""
+    
+    def __init__(self, redis_url: str, max_workers: int = 3):
+        self.redis = redis.from_url(redis_url, decode_responses=True)
+        self.max_workers = max_workers
+        self.workers = []
+        self.is_running = False
+    
+    async def enqueue(self, task: Task) -> bool:
+        """Добавить задачу в очередь"""
+        try:
+            score = task.priority * 1000 + (100 - task.retry_count)
+            await self.redis.zadd("tasks:pending", {task.id: score})
+            await self.redis.set(f"task:data:{task.id}", pickle.dumps(task))
+            logger.info(f"✅ Task {task.id} enqueued with priority {task.priority}")
+            return True
+        except Exception as e:
+            logger.error(f"❌ Failed to enqueue task {task.id}: {e}")
+            return False
+    
+    async def dequeue(self) -> Optional[Task]:
+        """Взять задачу из очереди"""
+        try:
+            task_ids = await self.redis.zpopmax("tasks:pending", 1)
+            if not task_ids:
+                return None
+            
+            task_id = task_ids[0][0]
+            task_data = await self.redis.get(f"task:data:{task_id}")
+            
+            if task_data:
+                await self.redis.set(f"task:active:{task_id}", "1", ex=300)  # TTL 5 мин
+                return pickle.loads(task_data)
+            
+            return None
+        except Exception as e:
+            logger.error(f"❌ Failed to dequeue task: {e}")
+            return None
+    
+    async def complete(self, task_id: str, success: bool, result: Any = None):
+        """Завершить задачу"""
+        try:
+            await self.redis.delete(f"task:active:{task_id}")
+            
+            if success:
+                await self.redis.zadd("tasks:completed", {task_id: time.time()})
+                logger.info(f"✅ Task {task_id} completed successfully")
+            else:
+                task_data = await self.redis.get(f"task:data:{task_id}")
+                if task_data:
+                    task = pickle.loads(task_data)
+                    if task.retry_count < task.max_retries:
+                        task.retry_count += 1
+                        await self.redis.set(f"task:data:{task_id}", pickle.dumps(task))
+                        # Переотправляем с пониженным приоритетом
+                        await self.enqueue(task)
+                        logger.warning(f"⚠️ Task {task_id} retried ({task.retry_count}/{task.max_retries})")
+                    else:
+                        await self.redis.zadd("tasks:dlq", {task_id: time.time()})
+                        logger.error(f"❌ Task {task_id} moved to DLQ after {task.max_retries} retries")
+        except Exception as e:
+            logger.error(f"❌ Failed to complete task {task_id}: {e}")
+    
+    async def get_stats(self) -> Dict[str, Any]:
+        """Статистика очереди"""
+        try:
+            pending = await self.redis.zcard("tasks:pending")
+            active = await self.redis.keys("task:active:*")
+            completed = await self.redis.zcard("tasks:completed")
+            dlq = await self.redis.zcard("tasks:dlq")
+            
+            return {
+                "pending": pending,
+                "active": len(active),
+                "completed": completed,
+                "dead_letter": dlq
+            }
+        except Exception as e:
+            logger.error(f"❌ Failed to get queue stats: {e}")
+            return {"error": str(e)}
+```
+
+### Задача 4.2: Рефакторинг агентов для использования очереди
+
+**В `agents/arbitrage_agent.py`**:
+```python
+# ДО:
+async def scan_opportunities(self):
+    tasks = await self.platform.get_tasks()
+    for task in tasks:
+        await self.process_task(task)
+
+# ПОСЛЕ:
+async def scan_opportunities(self):
+    """Только сканирует, не обрабатывает"""
+    tasks = await self.platform.get_tasks()
+    for task in tasks:
+        queue_task = Task(
+            id=f"arb_{task.id}_{int(time.time())}",
+            type="arbitrage_execution",
+            priority=TaskPriority.HIGH,
+            payload=task.dict(),
+            max_retries=2
+        )
+        await self.queue.enqueue(queue_task)
+
+# НОВЫЙ ВОРКЕР:
+async def arbitrage_worker(self):
+    """Отдельный воркер для обработки"""
+    while self.is_running:
+        task = await self.queue.dequeue()
+        if task and task.type == "arbitrage_execution":
+            try:
+                result = await self._execute_arbitrage_task(task.payload)
+                await self.queue.complete(task.id, success=True, result=result)
+            except Exception as e:
+                logger.error(f"Arbitrage task failed: {e}")
+                await self.queue.complete(task.id, success=False)
+        
+        await asyncio.sleep(0.1)  # Неблокирующий sleep
+
+def _execute_arbitrage_task(self, payload: dict) -> dict:
+    """Синхронная обработка одной задачи"""
+    # Вся логика обработки
+    pass
+```
+
+**В `agents/product_factory_agent.py`**:
+```python
+# АНАЛОГИЧНО:
+async def create_product(self, product_type: str, title: str):
+    task = Task(
+        id=f"factory_{product_type}_{int(time.time())}",
+        type="product_generation",
+        priority=TaskPriority.MEDIUM,
+        payload={"type": product_type, "title": title},
+        max_retries=1
+    )
+    await self.queue.enqueue(task)
+
+async def factory_worker(self):
+    while self.is_running:
+        task = await self.queue.dequeue()
+        if task and task.type == "product_generation":
+            try:
+                product = await self._generate_product(task.payload)
+                await self.queue.complete(task.id, success=True, result=product)
+            except Exception as e:
+                logger.error(f"Factory task failed: {e}")
+                await self.queue.complete(task.id, success=False)
+```
+
+### Задача 4.3: Добавление UI управления очередью
+
+В `telegram/keyboards.py`:
+```python
+def get_queue_menu() -> InlineKeyboardMarkup:
+    """Меню управления очередью"""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="📥 Показать очередь",
+                callback_data=CallbackRegistry.QUEUE_VIEW
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="⏸️ Пауза",
+                callback_data=CallbackRegistry.QUEUE_PAUSE
+            ),
+            InlineKeyboardButton(
+                text="▶️ Возобновить",
+                callback_data=CallbackRegistry.QUEUE_RESUME
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🗑️ Очистить DLQ",
+                callback_data=CallbackRegistry.QUEUE_CLEAR_DLQ
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="◀️ Назад",
+                callback_data=CallbackRegistry.MAIN_MENU
+            )
+        ]
+    ])
+```
+
+В `telegram/ui_controller.py`:
+```python
+@dp.callback_query_handler(lambda c: c.data == CallbackRegistry.QUEUE_VIEW)
+async def on_queue_view(callback: types.CallbackQuery):
+    stats = await orchestrator._managers['queue'].get_stats()
+    text = f"""
+📊 Статистика очереди
+
+⏳ Ожидают: {stats['pending']}
+🔄 В работе: {stats['active']}
+✅ Выполнено: {stats['completed']}
+💀 DLQ: {stats['dead_letter']}
+    """
+    await callback.message.answer(text, reply_markup=keyboards.get_queue_menu())
+```
+
+---
+
+## 📋 ФАЗА 5: Anti-Ban и безопасность (6 часа)
+
+### Задача 5.1: Реализация Account Warm-up Agent
+
+Создай `agents/warmup_agent.py`:
+```python
+import asyncio
+from typing import List, Dict
+import logging
+
+logger = logging.getLogger(__name__)
+
+class WarmupAgent:
+    """7-дневный план прогрева новых аккаунтов"""
+    
+    def __init__(self, account_id: str, platform: str):
+        self.account_id = account_id
+        self.platform = platform
+        self.day = 0
+        self.is_warmup_complete = False
+    
+    # Дневной план: день -> {просмотры, выполнения, задержка}
+    WARMUP_PLAN = {
+        0: {"views": 15, "executions": 1, "delay": 600, "description": "День 1: Осторожное начало"},
+        1: {"views": 20, "executions": 2, "delay": 450, "description": "День 2: Увеличение активности"},
+        2: {"views": 25, "executions": 3, "delay": 300, "description": "День 3: Плавный рост"},
+        3: {"views": 30, "executions": 5, "delay": 240, "description": "День 4: Стабилизация"},
+        4: {"views": 35, "executions": 7, "delay": 180, "description": "День 5: Активная работа"},
+        5: {"views": 40, "executions": 10, "delay": 120, "description": "День 6: Предмаксимум"},
+        6: {"views": 50, "executions": 15, "delay": 90, "description": "День 7: Максимальная нагрузка"},
+    }
+    
+    async def execute_daily_plan(self):
+        """Выполнить план на текущий день"""
+        if self.day >= len(self.WARMUP_PLAN):
+            self.is_warmup_complete = True
+            logger.info(f"✅ Warmup complete for {self.account_id}")
+            return
+        
+        plan = self.WARMUP_PLAN[self.day]
+        logger.info(f"🔥 Warmup Day {self.day+1} for {self.account_id}: {plan['description']}")
+        
+        try:
+            # 1. Просмотры задач (human-like)
+            for i in range(plan['views']):
+                await self.platform.view_tasks(count=3)
+                await asyncio.sleep(plan['delay'] + (i % 3) * 10)  # Рандомизация
+            
+            # 2. Выполнение простых задач
+            for i in range(plan['executions']):
+                task = await self.platform.get_simple_task()
+                if task:
+                    await self.platform.execute_task(task)
+                    await asyncio.sleep(plan['delay'] * 2)
+            
+            # 3. Случайные действия
+            if self.day > 2:
+                await self.platform.simulate_human_behavior()
+            
+            self.day += 1
+            
+            # Сохранить прогресс
+            await self._save_progress()
+            
+        except Exception as e:
+            logger.error(f"❌ Warmup failed on day {self.day}: {e}")
+            # Не увеличиваем день, повторим завтра
+    
+    async def _save_progress(self):
+        """Сохранить прогресс в Redis"""
+        await redis.set(
+            f"warmup:{self.account_id}",
+            json.dumps({"day": self.day, "complete": self.is_warmup_complete}),
+            ex=86400  # 24 часа
+        )
+    
+    @classmethod
+    async def load_progress(cls, account_id: str) -> Optional['WarmupAgent']:
+        """Загрузить прогрев из Redis"""
+        data = await redis.get(f"warmup:{account_id}")
+        if data:
+            state = json.loads(data)
+            agent = cls(account_id, platform=None)
+            agent.day = state.get("day", 0)
+            agent.is_warmup_complete = state.get("complete", False)
+            return agent
+        return None
+
+# Запуск воркера
+async def warmup_worker():
+    """Фоновый воркер для прогрева"""
+    while True:
+        # Получить все аккаунты в прогреве
+        warmup_accounts = await redis.keys("warmup:*")
+        
+        for key in warmup_accounts:
+            account_id = key.decode().split(":")[1]
+            agent = await WarmupAgent.load_progress(account_id)
+            
+            if agent and not agent.is_warmup_complete:
+                await agent.execute_daily_plan()
+        
+        await asyncio.sleep(3600)  # Проверять каждый час
+```
+
+**Интеграция в orchestrator**:
+```python
+# В core/orchestrator.py добавить:
+async def initialize(self):
+    # ... после инициализации очереди
+    asyncio.create_task(self._start_warmup_worker())
+
+async def _start_warmup_worker(self):
+    """Запуск воркера прогрева"""
+    logger.info("🔥 Starting warmup worker...")
+    await warmup_worker()
+```
+
+### Задача 5.2: Ban Predictor с ML
+
+Создай `core/ban_predictor.py`:
+```python
+import pickle
+import numpy as np
+from sklearn.ensemble import IsolationForest
+from typing import List, Dict
+
+class BanPredictor:
+    """ML модель для предсказания банов"""
+    
+    def __init__(self):
+        self.model = IsolationForest(
+            contamination=0.1,  # 10% аномалий
+            random_state=42
+        )
+        self.is_trained = False
+    
+    async def train(self, historical_data: List[Dict]):
+        """Обучение на исторических данных забаненных аккаунтов"""
+        if len(historical_data) < 50:
+            logger.warning("Not enough data for training, using default model")
+            return
+        
+        features = []
+        for entry in historical_data:
+            features.append([
+                entry['actions_per_hour'],
+                entry['error_rate'],
+                entry['ip_changes'],
+                entry['task_completion_rate'],
+                entry['account_age_days'],
+                entry['daily_earnings_variance']
+            ])
+        
+        X = np.array(features)
+        self.model.fit(X)
+        self.is_trained = True
+        logger.info("✅ Ban predictor model trained")
+    
+    async def predict_risk(self, account_stats: Dict) -> float:
+        """Возвращает риск бана от 0.0 до 1.0"""
+        features = np.array([[
+            account_stats['actions_per_hour'],
+            account_stats['error_rate'],
+            account_stats.get('ip_changes', 0),
+            account_stats['task_completion_rate'],
+            account_stats['account_age_days'],
+            account_stats['daily_earnings_variance']
+        ]])
+        
+        if not self.is_trained:
+            # Возвращаем эвристику до обучения
+            return self._heuristic_risk(account_stats)
+        
+        # -1 = аномалия (высокий риск), 1 = нормально
+        anomaly_score = self.model.decision_function(features)[0]
+        risk = (1 - anomaly_score) / 2  # Нормализация в 0-1
+        
+        return max(0.0, min(1.0, risk))
+    
+    def _heuristic_risk(self, stats: Dict) -> float:
+        """Эвристический расчет риска до обучения модели"""
+        risk = 0.0
+        
+        # Скорость действий (критично!)
+        if stats['actions_per_hour'] > 60:
+            risk += 0.3
+        elif stats['actions_per_hour'] > 30:
+            risk += 0.1
+        
+        # Ошибки
+        risk += stats['error_rate'] * 0.5
+        
+        # Новый аккаунт + высокий заработок = подозрительно
+        if stats['account_age_days'] < 7 and stats['daily_earnings'] > 500:
+            risk += 0.2
+        
+        return min(risk, 1.0)
+    
+    async def should_pause_account(self, account_id: str) -> bool:
+        """Решение о паузе аккаунта"""
+        stats = await self._get_account_stats(account_id)
+        risk = await self.predict_risk(stats)
+        
+        # Порог паузы
+        if risk > 0.6:
+            logger.warning(f"🚨 High ban risk ({risk:.2f}) for {account_id}, pausing")
+            return True
+        
+        return False
+    
+    async def _get_account_stats(self, account_id: str) -> Dict:
+        """Получить статистику аккаунта из Redis"""
+        # Реализовать сбор статистики
+        pass
+```
+
+**Интеграция в SafetyMonitor**:
+```python
+# В core/safety_monitor.py добавить:
+
+async def monitor_account(self, account_id: str):
+    """Мониторинг риска бана"""
+    predictor = BanPredictor()
+    
+    # Проверяем каждые 15 минут
+    while True:
+        if await predictor.should_pause_account(account_id):
+            await self.pause_account(account_id)
+            await self.notify_admin(
+                f"🚨 Account {account_id} paused due to high ban risk"
+            )
+        
+        await asyncio.sleep(900)  # 15 минут
+```
+
+---
+
+## 📋 ФАЗА 6: Тестирование и валидация (4 часа)
+
+### Задача 6.1: Создание UI тестов
+
+Создай `tests/test_ui_functionality.py`:
+```python
+import pytest
+from unittest.mock import Mock, AsyncMock
+from aiogram.types import CallbackQuery, User, Message
+
+pytestmark = pytest.mark.asyncio
+
+class TestUIFunctionality:
+    """Тесты всех 41 callback handler"""
+    
+    @pytest.fixture
+    def mock_callback(self):
+        cb = Mock(spec=CallbackQuery)
+        cb.from_user = Mock(spec=User)
+        cb.from_user.id = 123456
+        cb.message = Mock(spec=Message)
+        cb.message.answer = AsyncMock()
+        cb.message.edit_text = AsyncMock()
+        cb.answer = AsyncMock()
+        return cb
+    
+    @pytest.mark.parametrize("callback_data", [member.value for member in CallbackRegistry])
+    async def test_all_callbacks_registered(self, callback_data, mock_callback):
+        """Каждый callback имеет зарегистрированный handler"""
+        mock_callback.data = callback_data
+        
+        # Пытаемся найти handler
+        handler_found = False
+        for handler in dp.callback_query_handlers.handlers:
+            if await handler.check(mock_callback):
+                handler_found = True
+                break
+        
+        assert handler_found, f"Handler for {callback_data} not found!"
+    
+    async def test_balance_show_flow(self, mock_callback):
+        """Полный flow показа баланса"""
+        mock_callback.data = CallbackRegistry.BALANCE_SHOW
+        
+        # Мокаем orchestrator
+        orchestrator.get_balances = AsyncMock(return_value={
+            "total_rub": 1523.50,
+            "platforms": {"taskpay": 500, "toloka": 1023.50},
+            "can_withdraw": True
+        })
+        
+        await on_balance_show(mock_callback)
+        
+        # Проверяем, что был вызван edit_text
+        mock_callback.message.edit_text.assert_called_once()
+        call_args = mock_callback.message.edit_text.call_args[0]
+        assert "1523.50" in call_args[0]
+        assert "taskpay" in call_args[0]
+    
+    async def test_concurrent_button_clicks(self):
+        """100 параллельных кликов должны быть отбиты debounce"""
+        from telegram.ui_controller import DebounceMiddleware
+        
+        middleware = DebounceMiddleware(delay=0.5)
+        
+        # Мокаем callback
+        callback = Mock()
+        callback.from_user.id = 123
+        
+        # Первый вызов - должен пройти
+        await middleware.on_pre_process_callback_query(callback, {})
+        
+        # Второй вызов через 100ms - должен быть отменен
+        await asyncio.sleep(0.1)
+        with pytest.raises(CancelHandler):
+            await middleware.on_pre_process_callback_query(callback, {})
+    
+    async def test_graceful_message_not_modified(self, mock_callback):
+        """Обработка MessageNotModified ошибки"""
+        mock_callback.message.edit_text = AsyncMock(
+            side_effect=MessageNotModified()
+        )
+        
+        # Не должно вылететь исключение
+        try:
+            await on_balance_show(mock_callback)
+        except MessageNotModified:
+            pytest.fail("MessageNotModified should be handled gracefully")
+    
+    async def test_all_41_buttons_respond(self, mock_callback):
+        """Каждая кнопка дает ответ пользователю"""
+        for callback_data in CallbackRegistry:
+            mock_callback.data = callback_data
+            
+            # Вызываем
+            await handle_callback(mock_callback)
+            
+            # Проверяем, что answer был вызван
+            assert mock_callback.answer.called, f"No response for {callback_data}"
+```
+
+**Запуск тестов**:
+```bash
+pytest tests/test_ui_functionality.py -v --tb=short
+# Цель: 41 passed
+```
+
+### Задача 6.2: Интеграционный тест
+
+Создай `tests/integration_test.py`:
+```python
+import pytest
+import asyncio
+from datetime import datetime
+
+pytestmark = pytest.mark.asyncio
+
+class TestFullWorkflow:
+    """End-to-end тест всего цикла заработка"""
+    
+    async def test_task_lifecycle(self):
+        """Задание → Очередь → Выполнение → Оплата"""
+        
+        # 1. Старт системы
+        await orchestrator.initialize()
+        await orchestrator.start()
+        
+        # 2. Добавить задачу
+        task = Task(
+            id=f"test_{int(time.time())}",
+            type="product_generation",
+            priority=TaskPriority.MEDIUM,
+            payload={"type": "excel", "title": "Тестовый продукт"}
+        )
+        
+        success = await orchestrator._managers['queue'].enqueue(task)
+        assert success, "Failed to enqueue task"
+        
+        # 3. Дождаться выполнения
+        result = await asyncio.wait_for(
+            self._wait_task_completion(task.id),
+            timeout=120
+        )
+        
+        assert result['status'] == 'completed'
+        assert 'product_id' in result
+        assert result['earnings'] > 0
+        
+        # 4. Проверить баланс
+        balance = await orchestrator._managers['payment'].get_balance()
+        assert balance > 0
+    
+    async def test_warmup_lifecycle(self):
+        """Прогрев нового аккаунта 7 дней"""
+        agent = WarmupAgent(account_id="test_account", platform="taskpay")
+        
+        # Симулируем 7 дней
+        for day in range(7):
+            await agent.execute_daily_plan()
+            assert agent.day == day + 1
+        
+        assert agent.is_warmup_complete
+    
+    async def test_ban_prediction(self):
+        """Предсказание бана на основе активности"""
+        predictor = BanPredictor()
+        
+        # Статистика забаненного аккаунта
+        banned_stats = {
+            'actions_per_hour': 85,
+            'error_rate': 0.3,
+            'ip_changes': 10,
+            'task_completion_rate': 0.4,
+            'account_age_days': 2,
+            'daily_earnings_variance': 500
+        }
+        
+        risk = await predictor.predict_risk(banned_stats)
+        assert risk > 0.6, f"High risk account should be flagged, got {risk}"
+    
+    async def _wait_task_completion(self, task_id: str):
+        """Вспомогательная функция ожидания"""
+        while True:
+            task_data = await redis.get(f"task:data:{task_id}")
+            if not task_data:
+                return {"status": "not_found"}
+            
+            task = pickle.loads(task_data)
+            if task.status in ["completed", "failed"]:
+                return task
+            
+            await asyncio.sleep(1)
+    
+    async def test_concurrent_tasks(self):
+        """100 задач одновременно без потерь"""
+        tasks = []
+        
+        for i in range(100):
+            task = Task(
+                id=f"concurrent_{i}",
+                type="test_task",
+                priority=TaskPriority.LOW,
+                payload={"test": True}
+            )
+            tasks.append(orchestrator._managers['queue'].enqueue(task))
+        
+        # Все должны быть добавлены
+        results = await asyncio.gather(*tasks)
+        assert all(results), "Some tasks failed to enqueue"
+        
+        # Проверить очередь
+        stats = await orchestrator._managers['queue'].get_stats()
+        assert stats['pending'] >= 100
+
+    async def test_emergency_stop(self):
+        """Тест emergency stop через Telegram UI"""
+        # Мокаем callback
+        callback = Mock()
+        callback.from_user.id = 123456  # Admin ID
+        callback.data = CallbackRegistry.EMERGENCY_STOP_ALL
+        
+        # Вызываем handler
+        await on_emergency_stop_all(callback)
+        
+        # Проверяем, что все агенты остановлены
+        assert not orchestrator.is_running
+        assert all(not w.is_running for w in orchestrator._managers['queue'].workers)
+        
+        await callback.answer.assert_called_with("🚨 System stopped", show_alert=True)
+```
+
+**Запуск**:
+```bash
+pytest tests/integration_test.py -v --tb=line
+# Цель: 5 passed
+```
+
+---
+
+## 📋 ФАЗА 7: Документация и деплой (2 часа)
+
+### Задача 7.1: Создание MIGRATION_GUIDE.md
+
+Создай файл:
+```markdown
+# MIGRATION GUIDE: v6.5 → v6.6
+
+## 🚨 Критические изменения
+
+### 1. Dependency Injection (core/orchestrator.py)
+- Все менеджеры теперь инициализируются строго по порядку
+- Используйте `await orchestrator.initialize()` вместо прямого вызова
+- Удалены циклические импорты
+
+### 2. Callback Registry (telegram/keyboards.py)
+- **ВСЕ** callback_data теперь в `CallbackRegistry` enum
+- Запрещено использовать строки напрямую
+- Добавлена валидация при импорте
+
+### 3. Redis Queue (core/task_queue.py)
+- Все агенты теперь используют `TaskQueue`
+- Добавлены воркеры в отдельных процессах
+- Добавлен Dead Letter Queue
+
+### 4. Удаленные файлы
+- `telegram/bot_controller.py` → перенесено в `ui_controller.py`
+- `web/api.py` → функциональность перенесена в `dashboard/app.py`
+- `web/dashboard.html` → удалено, используется динамическая генерация
+
+## 🔧 Шаги миграции
+
+### Шаг 1: Обновить .env
+```bash
+# Добавить:
+REDIS_URL=redis://localhost:6379
+MASTER_KEY= # Сгенерировать новый Fernet key
+```
+
+### Шаг 2: Запус

@@ -1,0 +1,37 @@
+{
+  "timezone": "Europe/Moscow",
+  "working_days": [1, 2, 3, 4, 5],
+  "weekend_days": [6, 7],
+  "daily_schedule": {
+    "weekday": {
+      "start_hour": 9,
+      "end_hour": 18,
+      "break_times": [
+        {"start": "13:00", "end": "14:00", "type": "lunch"},
+        {"start": "16:00", "end": "16:15", "type": "coffee"}
+      ],
+      "peak_hours": [10, 11, 14, 15, 16],
+      "slow_hours": [9, 13, 17]
+    },
+    "weekend": {
+      "start_hour": 11,
+      "end_hour": 16,
+      "break_times": [
+        {"start": "14:00", "end": "14:30", "type": "lunch"}
+      ],
+      "peak_hours": [12, 13, 15],
+      "slow_hours": [11, 16]
+    }
+  },
+  "task_distribution": {
+    "peak_hours_multiplier": 1.5,
+    "slow_hours_multiplier": 0.6,
+    "weekend_multiplier": 0.4
+  },
+  "random_variability": {
+    "start_time_variance_minutes": 15,
+    "end_time_variance_minutes": 30,
+    "break_duration_variance_minutes": 10
+  },
+  "notes": "Natural working schedule with breaks and variance to mimic human behavior"
+}

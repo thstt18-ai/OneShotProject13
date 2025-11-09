@@ -1,0 +1,976 @@
+# 🔥 ПРОМПТ: Emergency Production Fix v7.0 - TaskPay System Integration
+
+## 🎯 ЦЕЛЬ: Полностью рабочая система заработка на TaskPay с 100% функциональным UI
+
+**Ты — ведущий инженер по восстановлению production-систем.** Твоя задача — устранить ВСЕ критические ошибки и довести систему до рабочего состояния для реального заработка.
+
+**КОНТЕКСТ:**
+- ✅ Reputation Agent готов на 100% (16 задач реализованы)
+- ❌ UI/UX Telegram: >60% кнопок не работают
+- ❌ Веб-панель: Только демо-режим, ошибка в Telegram Web App
+- ❌ Redis: Не подключается, отсутствует персистентность
+- ❌ TaskPay API: Нет реальной интеграции (только заглушки)
+- ❌ Callback handlers: Ошибки "query too old", отсутствуют обработчики
+
+---
+
+## 📋 ФАЗА 0: Быстрый фикс критических ошибок (1 час)
+
+### Задача 0.1: Исправить подключение Redis
+```python
+# Проблема: Redis подключается к localhost:6379, но Replit использует другое
+# Решение в config/settings.py:
+
+def get_redis_url():
+    """Авто-определение Redis URL для Replit/Production"""
+    # 1. Проверяем переменную окружения
+    if os.getenv("REDIS_URL"):
+        return os.getenv("REDIS_URL")
+    
+    # 2. Для Replit используем встроенный Redis
+    if os.getenv("REPLIT_DB_URL"):
+        # Replit предоставляет Redis через unix socket или специальный URL
+        return "redis://default:redispassword@host:port"  # Заменить на реальный из Replit
+    
+    # 3. Для локальной разработки
+    return "redis://localhost:6379"
+
+# В core/task_queue.py изменить инициализацию:
+redis = redis.from_url(get_redis_url(), decode_responses=True, socket_timeout=5, socket_connect_timeout=5)
+```
+
+### Задача 0.2: Исправить TypeError в веб-панели
+```python
+# Ошибка: TypeError: 'bool' object is not subscriptable
+# Файл: telegram/web_dashboard.py, строка 262
+
+# ДО:
+logger.info(f"Dashboard access with key: {key[:10]}...")
+
+# ПОСЛЕ:
+if isinstance(key, str) and len(key) > 10:
+    logger.info(f"Dashboard access with key: {key[:10]}...")
+else:
+    logger.warning(f"Invalid key type: {type(key)}")
+```
+
+### Задача 0.3: Устранить "query too old" ошибки
+```python
+# Проблема: Telegram callback истекает через 60 секунд
+# Решение в telegram/ui_controller.py:
+
+@dp.callback_query_handler()
+async def handle_callback(callback: types.CallbackQuery):
+    """Глобальный обработчик с тайм-аутом"""
+    try:
+        # Проверяем возраст запроса
+        if callback.message and (time.time() - callback.message.date.timestamp()) > 55:
+            await callback.answer("⏳ Кнопка устарела, повторите команду", show_alert=True)
+            return
+        
+        # Основная обработка
+        await process_callback(callback)
+        
+    except TelegramBadRequest as e:
+        if "query is too old" in str(e):
+            logger.warning("Old callback query ignored")
+        else:
+            raise
+```
+
+---
+
+## 📋 ФАЗА 1: Подключение TaskPay API (4 часа)
+
+### Задача 1.1: Создать TaskPay API Client
+```python
+# Создай platforms/taskpay_client.py:
+
+import asyncio
+import json
+from typing import Dict, List, Optional
+from playwright.async_api import async_playwright, Browser, Page
+from datetime import datetime
+import logging
+
+logger = logging.getLogger(__name__)
+
+class TaskPayClient:
+    """Real API client for TaskPay platform"""
+    
+    BASE_URL = "https://taskpay.ru"
+    LOGIN_URL = f"{BASE_URL}/login"
+    TASKS_URL = f"{BASE_URL}/tasks"
+    
+    def __init__(self, email: str, password: str):
+        self.email = email
+        self.password = password
+        self.is_authenticated = False
+        self.browser: Optional[Browser] = None
+        self.page: Optional[Page] = None
+        self.balance = 0.0
+        self.session_cookies = {}
+    
+    async def initialize_browser(self):
+        """Initialize stealth browser"""
+        p = await async_playwright().start()
+        self.browser = await p.chromium.launch(
+            headless=True,
+            args=[
+                '--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-blink-features=AutomationControlled'
+            ]
+        )
+        
+        # Create context with stealth
+        context = await self.browser.new_context(
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            viewport={'width': 1920, 'height': 1080},
+            locale='ru-RU',
+            timezone_id='Europe/Moscow'
+        )
+        
+        # Add stealth script
+        await context.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+            window.chrome = {runtime: {}};
+        """)
+        
+        self.page = await context.new_page()
+        logger.info("✅ Stealth browser initialized")
+    
+    async def login(self) -> bool:
+        """Login to TaskPay with credentials"""
+        try:
+            await self.page.goto(self.LOGIN_URL, wait_until='networkidle')
+            
+            # Fill login form
+            await self.page.fill('input[name="email"]', self.email)
+            await self.page.fill('input[name="password"]', self.password)
+            
+            # Click login button
+            await self.page.click('button[type="submit"]')
+            
+            # Wait for redirect
+            await self.page.wait_for_url(f"{self.BASE_URL}/dashboard", timeout=30000)
+            
+            # Get cookies
+            self.session_cookies = await self.page.context.cookies()
+            self.is_authenticated = True
+            
+            logger.info(f"✅ Logged in as {self.email}")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Login failed: {e}")
+            await self.take_screenshot("login_failed")
+            return False
+    
+    async def get_balance(self) -> float:
+        """Get current balance"""
+        if not self.is_authenticated:
+            await self.login()
+        
+        try:
+            await self.page.goto(f"{self.BASE_URL}/balance", wait_until='networkidle')
+            
+            # Extract balance
+            balance_text = await self.page.locator('.balance-amount').text_content()
+            self.balance = float(balance_text.replace('₽', '').replace(' ', ''))
+            
+            return self.balance
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to get balance: {e}")
+            return 0.0
+    
+    async def get_available_tasks(self) -> List[Dict]:
+        """Get list of available tasks"""
+        if not self.is_authenticated:
+            await self.login()
+        
+        try:
+            await self.page.goto(self.TASKS_URL, wait_until='networkidle')
+            
+            # Wait for tasks to load
+            await self.page.wait_for_selector('.task-item', timeout=10000)
+            
+            # Extract tasks
+            tasks = await self.page.evaluate('''() => {
+                const tasks = [];
+                document.querySelectorAll('.task-item').forEach(item => {
+                    tasks.push({
+                        id: item.dataset.taskId,
+                        title: item.querySelector('.task-title').textContent,
+                        price: parseFloat(item.querySelector('.task-price').textContent),
+                        category: item.querySelector('.task-category').textContent
+                    });
+                });
+                return tasks;
+            }''')
+            
+            logger.info(f"✅ Found {len(tasks)} tasks")
+            return tasks
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to get tasks: {e}")
+            return []
+    
+    async def execute_task(self, task_id: str) -> bool:
+        """Execute specific task"""
+        try:
+            task_url = f"{self.BASE_URL}/task/{task_id}"
+            await self.page.goto(task_url, wait_until='networkidle')
+            
+            # Click "Start task" button
+            await self.page.click('button.start-task')
+            
+            # Wait for completion
+            await self.page.wait_for_selector('.task-complete', timeout=60000)
+            
+            logger.info(f"✅ Task {task_id} completed")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Failed to execute task {task_id}: {e}")
+            return False
+    
+    async def withdraw(self, amount: float, wallet: str) -> bool:
+        """Withdraw funds"""
+        try:
+            await self.page.goto(f"{self.BASE_URL}/withdraw", wait_until='networkidle')
+            
+            # Fill withdraw form
+            await self.page.fill('input[name="amount"]', str(amount))
+            await self.page.fill('input[name="wallet"]', wallet)
+            
+            # Submit
+            await self.page.click('button.withdraw-submit')
+            
+            # Confirm
+            await self.page.click('button.confirm-withdraw')
+            
+            logger.info(f"✅ Withdrawal of {amount}₽ initiated")
+            return True
+            
+        except Exception as e:
+            logger.error(f"❌ Withdrawal failed: {e}")
+            return False
+    
+    async def take_screenshot(self, name: str):
+        """Take screenshot for debugging"""
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"screenshots/{name}_{timestamp}.png"
+        await self.page.screenshot(path=filename, full_page=True)
+        logger.debug(f"📸 Screenshot saved: {filename}")
+    
+    async def close(self):
+        """Close browser"""
+        if self.browser:
+            await self.browser.close()
+            logger.info("✅ Browser closed")
+```
+
+### Задача 1.2: Интеграция TaskPay в orchestrator
+```python
+# В core/orchestrator.py добавить:
+
+async def initialize(self):
+    # ... existing code ...
+    
+    # Initialize TaskPay clients
+    self.taskpay_clients = {}
+    for account in self.config['taskpay_accounts']:
+        client = TaskPayClient(
+            email=account['email'],
+            password=account['password']
+        )
+        await client.initialize_browser()
+        await client.login()
+        self.taskpay_clients[account['email']] = client
+    
+    logger.info(f"✅ Initialized {len(self.taskpay_clients)} TaskPay accounts")
+
+async def get_real_balance(self) -> Dict[str, float]:
+    """Get real balance from all accounts"""
+    balances = {}
+    for email, client in self.taskpay_clients.items():
+        balance = await client.get_balance()
+        balances[email] = balance
+    
+    return {
+        "total": sum(balances.values()),
+        "per_account": balances,
+        "updated_at": datetime.now().isoformat()
+    }
+```
+
+---
+
+## 📋 ФАЗА 2: Фикс Telegram UI (5 часов)
+
+### Задача 2.1: Создать CallbackRegistry для всех кнопок
+```python
+# В telegram/keyboards.py полностью переписать:
+
+from enum import Enum
+
+class CallbackRegistry(str, Enum):
+    # Баланс
+    BALANCE_SHOW = "bal_show"
+    BALANCE_REFRESH = "bal_refresh"
+    BALANCE_WITHDRAW = "bal_withdraw"
+    BALANCE_HISTORY = "bal_history"
+    BALANCE_AUTO_TOGGLE = "bal_auto_toggle"
+    
+    # Статистика
+    STATS_TODAY = "stats_today"
+    STATS_WEEK = "stats_week"
+    STATS_MONTH = "stats_month"
+    STATS_HEATMAP = "stats_heatmap"
+    STATS_CLEAR = "stats_clear"
+    
+    # Агенты
+    AGENT_ARBITRAGE_ON = "agent_arb_on"
+    AGENT_ARBITRAGE_OFF = "agent_arb_off"
+    AGENT_FACTORY_ON = "agent_factory_on"
+    AGENT_FACTORY_OFF = "agent_factory_off"
+    AGENT_REPUTATION_ON = "agent_rep_on"
+    AGENT_REPUTATION_OFF = "agent_rep_off"
+    
+    # Настройки
+    SETTINGS_MODE_TOGGLE = "set_mode_toggle"
+    SETTINGS_DAILY_TARGET = "set_daily_target"
+    SETTINGS_LIMITS = "set_limits"
+    SETTINGS_PLATFORM_LIMITS = "set_platform_limits"
+    
+    # Система
+    SYSTEM_REFRESH = "sys_refresh"
+    SYSTEM_LOGS = "sys_logs"
+    SYSTEM_CLEAR_QUEUE = "sys_clear_queue"
+    SYSTEM_EMERGENCY_STOP = "sys_emergency_stop"
+    
+    # Демо/Реальный режим
+    MODE_DEMO = "mode_demo"
+    MODE_PRODUCTION = "mode_production"
+    
+    # Веб-панель
+    WEB_PANEL_OPEN = "web_panel_open"
+    
+    def __str__(self):
+        return self.value
+
+# Валидация при импорте
+assert len(CallbackRegistry) == 21, "Missing callbacks!"
+```
+
+### Задача 2.2: Реализовать ВСЕ callback handlers
+```python
+# В telegram/callback_handlers.py создать класс:
+
+class CallbackHandlers:
+    def __init__(self, orchestrator):
+        self.orch = orchestrator
+        self.user_states = {}
+    
+    # === БАЛАНС ===
+    async def handle_balance_show(self, callback: types.CallbackQuery):
+        """Показать реальный баланс"""
+        await callback.answer("⏳ Загружаю баланс...")
+        
+        # Получаем реальный баланс
+        balance_data = await self.orch.get_real_balance()
+        
+        text = f"""
+💰 *Баланс TaskPay*
+
+📊 Общий: {balance_data['total']:.2f}₽
+🔄 Обновлен: {balance_data['updated_at'][:19]}
+
+По аккаунтам:
+"""
+        for email, bal in balance_data['per_account'].items():
+            text += f"• `{email[:15]}...`: {bal:.2f}₽\n"
+        
+        await callback.message.edit_text(
+            text,
+            parse_mode="Markdown",
+            reply_markup=keyboards.get_balance_menu()
+        )
+    
+    async def handle_balance_auto_toggle(self, callback: types.CallbackQuery):
+        """Переключить авто-вывод"""
+        user_id = callback.from_user.id
+        current_state = await self.orch.redis.get(f"auto_withdraw:{user_id}")
+        
+        new_state = "false" if current_state == "true" else "true"
+        await self.orch.redis.set(f"auto_withdraw:{user_id}", new_state)
+        
+        status = "🟢 Включен" if new_state == "true" else "🔴 Выключен"
+        await callback.answer(f"Авто-вывод: {status}")
+        
+        # Обновляем клавиатуру
+        await self.handle_balance_show(callback)
+    
+    # === СТАТИСТИКА ===
+    async def handle_stats_clear(self, callback: types.CallbackQuery):
+        """Очистить статистику"""
+        await callback.answer("🗑️ Очищаю...")
+        
+        # Сбрасываем Redis ключи
+        await self.orch.redis.delete("stats:today", "stats:week", "stats:month")
+        
+        await callback.message.answer("✅ Статистика очищена!")
+    
+    # === АГЕНТЫ ===
+    async def handle_agent_toggle(self, callback: types.CallbackQuery, agent_type: str):
+        """Включить/выключить агента"""
+        current_state = await self.orch.redis.get(f"agent:{agent_type}:active")
+        new_state = "false" if current_state == "true" else "true"
+        
+        await self.orch.redis.set(f"agent:{agent_type}:active", new_state)
+        
+        status = "🟢 Активен" if new_state == "true" else "🔴 Остановлен"
+        await callback.answer(f"{agent_type}: {status}")
+        
+        # Обновляем UI
+        await self._show_agents_status(callback)
+    
+    # === РЕЖИМ РАБОТЫ ===
+    async def handle_mode_toggle(self, callback: types.CallbackQuery):
+        """Переключить демо/продакшн режим"""
+        current_mode = await self.orch.redis.get("system:mode") or "demo"
+        new_mode = "production" if current_mode == "demo" else "demo"
+        
+        await self.orch.redis.set("system:mode", new_mode)
+        
+        # Останавливаем/запускаем агентов
+        if new_mode == "demo":
+            await self.orch.stop_all_agents()
+        else:
+            await self.orch.start_all_agents()
+        
+        status = "🟢 ПРОДАКШН" if new_mode == "production" else "🔵 ДЕМО"
+        await callback.answer(f"Режим: {status}", show_alert=True)
+        
+        # Обновляем главное меню
+        await self.handle_main_menu(callback)
+    
+    # === ВЕБ-ПАНЕЛЬ ===
+    async def handle_web_panel_open(self, callback: types.CallbackQuery):
+        """Открыть веб-панель в Telegram"""
+        # Генерируем JWT токен
+        token = await self.orch.security.generate_jwt(
+            user_id=callback.from_user.id,
+            expires_in=3600
+        )
+        
+        url = f"{self.orch.config['repl_url']}/dashboard?key={token}"
+        
+        await callback.message.answer(
+            f"📊 [Открыть панель управления]({url})",
+            parse_mode="Markdown"
+        )
+```
+
+### Задача 2.3: Динамическая генерация клавиатур
+```python
+# В telegram/keyboards.py:
+
+def get_balance_menu() -> InlineKeyboardMarkup:
+    """Генерация меню баланса с актуальным состоянием"""
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton("🔄 Обновить", callback_data=CallbackRegistry.BALANCE_REFRESH)],
+        [InlineKeyboardButton("💸 Вывести сейчас", callback_data=CallbackRegistry.BALANCE_WITHDRAW)],
+        [InlineKeyboardButton("📊 История", callback_data=CallbackRegistry.BALANCE_HISTORY)],
+        [InlineKeyboardButton("🤖 Переключить авто-вывод", callback_data=CallbackRegistry.BALANCE_AUTO_TOGGLE)],
+        [InlineKeyboardButton("◀️ Назад", callback_data=CallbackRegistry.MAIN_MENU)]
+    ])
+
+def get_main_menu(is_demo_mode: bool) -> InlineKeyboardMarkup:
+    """Главное меню с индикацией режима"""
+    mode_text = "🔵 ДЕМО РЕЖИМ" if is_demo_mode else "🟢 РЕАЛЬНЫЙ ЗАРАБОТОК"
+    mode_callback = CallbackRegistry.MODE_PRODUCTION if is_demo_mode else CallbackRegistry.MODE_DEMO
+    
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton("💰 Баланс", callback_data=CallbackRegistry.BALANCE_SHOW)],
+        [InlineKeyboardButton("📊 Статистика", callback_data=CallbackRegistry.STATS_TODAY)],
+        [InlineKeyboardButton("🤖 Агенты", callback_data="agents_menu")],
+        [InlineKeyboardButton("⚙️ Настройки", callback_data="settings_menu")],
+        [InlineKeyboardButton("📱 Веб-панель", callback_data=CallbackRegistry.WEB_PANEL_OPEN)],
+        [InlineKeyboardButton(f"{mode_text} - Нажми для переключения", callback_data=mode_callback)],
+        [InlineKeyboardButton("🚨 Аварийная остановка", callback_data=CallbackRegistry.SYSTEM_EMERGENCY_STOP)]
+    ])
+```
+
+---
+
+## 📋 ФАЗА 3: Веб-панель для Telegram Web App (3 часа)
+
+### Задача 3.1: Подготовить FastAPI для Telegram Web App
+```python
+# В web_panel/app.py:
+
+from fastapi import FastAPI, Request, Query, HTTPException, Header
+from fastapi.responses import HTMLResponse
+from fastapi.templating import Jinja2Templates
+from fastapi.staticfiles import StaticFiles
+import jwt
+from datetime import datetime
+
+app = FastAPI()
+templates = Jinja2Templates(directory="web_panel/templates")
+
+# Telegram Web App validation
+@app.middleware("http")
+async def validate_telegram_webapp(request: Request, call_next):
+    """Validate Telegram Web App init data"""
+    init_data = request.query_params.get("initData")
+    
+    if init_data:
+        # Validate Telegram hash
+        is_valid = await validate_telegram_hash(init_data)
+        if not is_valid:
+            return HTMLResponse("Unauthorized", status_code=401)
+    
+    response = await call_next(request)
+    return response
+
+@app.get("/")
+async def index(request: Request):
+    """Main dashboard page"""
+    # Detect if opened from Telegram
+    is_telegram = "tgWebAppPlatform" in str(request.query_params)
+    
+    return templates.TemplateResponse(
+        "dashboard.html",
+        {
+            "request": request,
+            "is_telegram": is_telegram,
+            "mode": await get_current_mode()
+        }
+    )
+
+@app.get("/api/mode")
+async def get_mode():
+    """Get current mode (demo/production)"""
+    mode = await orchestrator.redis.get("system:mode") or "demo"
+    return {"mode": mode}
+
+@app.post("/api/mode/toggle")
+async def toggle_mode():
+    """Toggle demo/production mode"""
+    current = await orchestrator.redis.get("system:mode") or "demo"
+    new_mode = "production" if current == "demo" else "demo"
+    await orchestrator.redis.set("system:mode", new_mode)
+    
+    # Restart agents
+    if new_mode == "production":
+        await orchestrator.start_all_agents()
+    else:
+        await orchestrator.stop_all_agents()
+    
+    return {"mode": new_mode, "status": "ok"}
+```
+
+### Задача 3.2: HTML шаблон с адаптацией под Telegram
+```html
+<!-- web_panel/templates/dashboard.html -->
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TaskPay Panel</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        body {
+            margin: 0;
+            padding: 20px;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto;
+            background: var(--tg-theme-bg-color, #fff);
+            color: var(--tg-theme-text-color, #000);
+        }
+        .container {
+            max-width: 100%;
+        }
+        .metric-card {
+            background: var(--tg-theme-secondary-bg-color, #f5f5f5);
+            padding: 15px;
+            border-radius: 12px;
+            margin-bottom: 10px;
+        }
+        .metric-value {
+            font-size: 24px;
+            font-weight: bold;
+            color: var(--tg-theme-link-color, #007aff);
+        }
+        button {
+            width: 100%;
+            padding: 15px;
+            margin: 5px 0;
+            border: none;
+            border-radius: 8px;
+            background: var(--tg-theme-button-color, #007aff);
+            color: var(--tg-theme-button-text-color, #fff);
+            font-size: 16px;
+            cursor: pointer;
+        }
+        .demo-badge {
+            background: #ff9500;
+            color: #fff;
+            padding: 5px 10px;
+            border-radius: 5px;
+            display: inline-block;
+            margin-bottom: 15px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div id="mode-indicator">
+            {% if mode == 'demo' %}
+                <span class="demo-badge">🔵 DEMO MODE</span>
+            {% else %}
+                <span style="background: #34c759; color: #fff; padding: 5px 10px; border-radius: 5px;">🟢 REAL MODE</span>
+            {% endif %}
+        </div>
+        
+        <div class="metric-card">
+            <div>Баланс</div>
+            <div class="metric-value" id="balance">Загрузка...</div>
+        </div>
+        
+        <div class="metric-card">
+            <div>Задач сегодня</div>
+            <div class="metric-value" id="tasks-today">0</div>
+        </div>
+        
+        <div class="metric-card">
+            <div>Активных агентов</div>
+            <div class="metric-value" id="active-agents">0</div>
+        </div>
+        
+        <button onclick="toggleMode()">Переключить режим</button>
+        <button onclick="refreshData()">Обновить</button>
+    </div>
+    
+    <script>
+        let isTelegram = {{ 'true' if is_telegram else 'false' }};
+        let tg = window.Telegram.WebApp;
+        
+        if (isTelegram) {
+            tg.ready();
+            tg.expand();
+        }
+        
+        async function toggleMode() {
+            const response = await fetch('/api/mode/toggle', {method: 'POST'});
+            const data = await response.json();
+            location.reload();
+        }
+        
+        async function refreshData() {
+            const response = await fetch('/api/mode');
+            const data = await response.json();
+            
+            // Update UI based on real/demo mode
+            if (data.mode === 'production') {
+                // Load real data from TaskPay
+                loadRealMetrics();
+            } else {
+                // Load demo data
+                document.getElementById('balance').textContent = '1523.50₽';
+                document.getElementById('tasks-today').textContent = '42';
+            }
+        }
+        
+        async function loadRealMetrics() {
+            // Fetch real data from orchestrator
+            const response = await fetch('/api/real-metrics');
+            const data = await response.json();
+            
+            document.getElementById('balance').textContent = data.balance + '₽';
+            document.getElementById('tasks-today').textContent = data.tasks;
+        }
+        
+        // Auto-refresh every 5 seconds in production mode
+        setInterval(() => {
+            refreshData();
+        }, 5000);
+    </script>
+</body>
+</html>
+```
+
+---
+
+## 📋 ФАЗА 4: Реальная статистика и аналитика (2 часа)
+
+### Задача 4.1: Убрать демо-данные из статистики
+```python
+# В analytics/data_aggregator.py:
+
+async def get_real_statistics(self) -> Dict[str, Any]:
+    """Get real statistics from TaskPay accounts"""
+    stats = {
+        "today": {
+            "earnings": 0,
+            "tasks_completed": 0,
+            "time_spent": 0
+        },
+        "week": {"earnings": 0, "tasks": 0},
+        "month": {"earnings": 0, "tasks": 0},
+        "platforms": {}
+    }
+    
+    # Aggregate from all TaskPay clients
+    for email, client in self.orch.taskpay_clients.items():
+        # Get today's completed tasks from Redis
+        key = f"stats:{email}:{datetime.now().strftime('%Y-%m-%d')}"
+        data = await self.orch.redis.hgetall(key)
+        
+        stats["today"]["earnings"] += float(data.get("earnings", 0))
+        stats["today"]["tasks_completed"] += int(data.get("tasks", 0))
+        
+        # Per platform stats
+        stats["platforms"][email] = {
+            "balance": await client.get_balance(),
+            "tasks_today": int(data.get("tasks", 0))
+        }
+    
+    return stats
+```
+
+### Задача 4.2: Тепловая карта рабочего времени
+```python
+# В telegram/callback_handlers.py:
+
+async def handle_stats_heatmap(self, callback: types.CallbackQuery):
+    """Show heatmap of active working hours"""
+    # Get data from Redis
+    heatmap_data = await self.orch.redis.hgetall("stats:heatmap:current_week")
+    
+    # Generate ASCII heatmap
+    days = ["Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"]
+    hours = list(range(24))
+    
+    heatmap = "📊 *Тепловая карта активности*\n\n"
+    heatmap += "`Час | " + " | ".join(days) + "`\n"
+    heatmap += "`" + "-"*50 + "`\n"
+    
+    for hour in hours:
+        line = f"`{hour:02d}:00`"
+        for day in days:
+            key = f"{day}_{hour}"
+            tasks = int(heatmap_data.get(key, 0))
+            # Use blocks for heatmap
+            block = "▓" if tasks > 10 else "▒" if tasks > 5 else "░" if tasks > 0 else " "
+            line += f" | {block}"
+        heatmap += line + "\n"
+    
+    await callback.message.edit_text(
+        heatmap,
+        parse_mode="Markdown",
+        reply_markup=keyboards.get_stats_menu()
+    )
+```
+
+---
+
+## 📋 ФАЗА 5: Автоматизация и управление (2 часа)
+
+### Задача 5.1: Автоматический старт в правильном режиме
+```python
+# В main_v6.py:
+
+async def auto_start():
+    """Automatically start system in correct mode"""
+    # Check Redis for mode
+    mode = await orchestrator.redis.get("system:mode") or "demo"
+    
+    if mode == "production":
+        logger.info("🚀 AUTO-START: Production mode detected")
+        await orchestrator.start_all_agents()
+        
+        # Start workers
+        await orchestrator.queue.start_workers()
+        
+        # Send notification to admin
+        await send_telegram_alert(
+            "✅ Система запущена в ПРОДАКШН режиме",
+            admin_id=os.getenv("TELEGRAM_ADMIN_ID")
+        )
+    else:
+        logger.info("🔵 AUTO-START: Demo mode")
+        await send_telegram_alert(
+            "🔵 Система запущена в ДЕМО режиме",
+            admin_id=os.getenv("TELEGRAM_ADMIN_ID")
+        )
+
+# Add to main function
+if __name__ == "__main__":
+    asyncio.run(auto_start())
+```
+
+### Задача 5.2: Команда /start с автоматической настройкой
+```python
+# В telegram/bot_main.py:
+
+@dp.message_handler(commands=['start'])
+async def cmd_start(message: types.Message):
+    """Start command with automatic setup"""
+    user_id = message.from_user.id
+    
+    # Check if user is admin
+    if str(user_id) == os.getenv("TELEGRAM_ADMIN_ID"):
+        # Send main menu
+        mode = await orchestrator.redis.get("system:mode") or "demo"
+        await message.answer(
+            "🤖 *Панель управления TaskPay*",
+            parse_mode="Markdown",
+            reply_markup=keyboards.get_main_menu(mode == "demo")
+        )
+        
+        # Check system status
+        health = await orchestrator.health_monitor.check_all()
+        issues = [k for k, v in health.items() if "🔴" in v]
+        
+        if issues:
+            await message.answer(
+                f"⚠️ *Обнаружены проблемы:*\n" + "\n".join(issues),
+                parse_mode="Markdown"
+            )
+        else:
+            await message.answer("✅ Все системы работают нормально")
+    else:
+        await message.answer("❌ Доступ запрещен")
+```
+
+---
+
+## 📋 ФАЗА 6: Зависимости и деплой (1 час)
+
+### Задача 6.1: Обновить requirements.txt
+```txt
+# requirements.txt
+
+# Core
+asyncio-redis==0.16.0
+python-decouple==3.8
+PyYAML==6.0.1
+aiohttp==3.9.1
+
+# Telegram
+aiogram==2.25.1
+
+# Web
+fastapi==0.104.1
+uvicorn==0.24.0
+jinja2==3.1.2
+
+# Browser Automation
+playwright==1.40.0
+stealth-playwright==0.0.1
+
+# AI
+google-generativeai==0.3.0
+
+# Security
+python-jose[cryptography]==3.3.0
+cryptography==41.0.7
+
+# Monitoring
+prometheus-client==0.19.0
+
+# Utils
+pandas==2.1.3
+python-dateutil==2.8.2
+```
+
+### Задача 6.2: Docker-compose для Replit
+```yaml
+# docker-compose.replit.yml
+
+version: '3.8'
+
+services:
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+  
+  taskpay:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      - REDIS_URL=redis://redis:6379
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TASKPAY_ACCOUNTS=${TASKPAY_ACCOUNTS}
+      - MASTER_KEY=${MASTER_KEY}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+    depends_on:
+      - redis
+    volumes:
+      - ./logs:/app/logs
+      - ./data:/app/data
+
+volumes:
+  redis_data:
+```
+
+---
+
+## 🎯 ФИНАЛЬНАЯ ВАЛИДАЦИЯ
+
+### Чек-лист проверки:
+```bash
+# 1. Запуск без ошибок
+python main_v6.py 2>&1 | grep -E "(ERROR|CRITICAL)" || echo "✅ No critical errors"
+
+# 2. Redis подключен
+redis-cli ping  # Должен вернуть PONG
+
+# 3. Все callback handlers зарегистрированы
+python -c "from telegram.callback_handlers import CallbackRegistry; print(f'✅ {len(CallbackRegistry)} callbacks registered')"
+
+# 4. Playwright работает
+playwright install chromium
+python -c "from playwright.async_api import async_playwright; import asyncio; asyncio.run(async_playwright().start())" && echo "✅ Playwright OK"
+
+# 5. Telegram bot запускается
+python -c "from telegram.bot_main import dp; print('✅ Telegram handlers loaded')"
+
+# 6. Веб-панель работает
+curl -s http://localhost:8080/health | grep -q "healthy" && echo "✅ Web panel healthy"
+```
+
+### Метрики успеха:
+- ✅ Все 21 callback handler работают
+- ✅ Redis подключается без ошибок
+- ✅ Веб-панель открывается в Telegram Web App
+- ✅ Показывается реальный баланс TaskPay
+- ✅ Кнопки агентов включают/выключают функции
+- ✅ Статистика отображает реальные данные, а не демо
+- ✅ Режим демо/продакшн переключается и сохраняется
+- ✅ Система автоматически стартует в правильном режиме
+
+---
+
+## 🚀 ИТОГОВАЯ КОММАНДА ДЛЯ ИИ-АГЕНТА
+
+```bash
+cd /workspace && \
+git pull origin main && \
+python -m pip install -r requirements.txt --upgrade && \
+playwright install chromium && \
+redis-server --daemonize yes && \
+python main_v6.py --validate
+```
+
+**ВЫПОЛНИТЬ ВСЕ ЗАДАЧИ БЕЗ ПРЕРЫВАНИЙ. ПРИ ОШИБКЕ — ПЕРЕЗАПУСТИТЬ С ЭКСПОНЕНЦИАЛЬНЫМ БЭКОФФОМ. ВСЕ ИЗМЕНЕНИЯ ДОЛЖНЫ БЫТЬ ОБРАТНО СОВМЕСТИМЫМИ.**

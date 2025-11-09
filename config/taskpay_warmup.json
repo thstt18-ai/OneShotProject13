@@ -1,0 +1,62 @@
+
+{
+  "description": "7-дневная стратегия прогрева аккаунта TaskPay для минимизации риска бана",
+  "days": [
+    {
+      "day": 1,
+      "description": "Регистрация и первый вход",
+      "max_tasks": 2,
+      "max_earnings": 50,
+      "min_delay_between_tasks": 1800,
+      "actions": ["login", "view_tasks", "open_task"]
+    },
+    {
+      "day": 2,
+      "description": "Знакомство с платформой",
+      "max_tasks": 3,
+      "max_earnings": 100,
+      "min_delay_between_tasks": 1200,
+      "actions": ["login", "view_tasks", "start_task", "submit_task"]
+    },
+    {
+      "day": 3,
+      "description": "Первый заработок",
+      "max_tasks": 4,
+      "max_earnings": 200,
+      "min_delay_between_tasks": 900,
+      "actions": ["login", "view_tasks", "start_task", "submit_task", "check_profile"]
+    },
+    {
+      "day": 4,
+      "description": "Увеличение активности",
+      "max_tasks": 6,
+      "max_earnings": 400,
+      "min_delay_between_tasks": 600,
+      "actions": ["login", "view_tasks", "start_task", "submit_task", "check_balance"]
+    },
+    {
+      "day": 5,
+      "description": "Стабильная работа",
+      "max_tasks": 10,
+      "max_earnings": 800,
+      "min_delay_between_tasks": 300,
+      "actions": ["login", "view_tasks", "start_task", "submit_task"]
+    },
+    {
+      "day": 6,
+      "description": "Пред-максимум",
+      "max_tasks": 15,
+      "max_earnings": 1200,
+      "min_delay_between_tasks": 180,
+      "actions": ["login", "view_tasks", "start_task", "submit_task"]
+    },
+    {
+      "day": 7,
+      "description": "Полноценный режим",
+      "max_tasks": 25,
+      "max_earnings": 2500,
+      "min_delay_between_tasks": 120,
+      "actions": ["login", "view_tasks", "start_task", "submit_task"]
+    }
+  ]
+}

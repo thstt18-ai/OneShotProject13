@@ -1,0 +1,45 @@
+version: '3.9'
+
+services:
+  redis:
+    image: redis:7-alpine
+    container_name: redis-taskpay
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  taskpay-system:
+    build: .
+    container_name: taskpay-system
+    command: python main_production.py
+    ports:
+      - "5000:5000"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+      - REDIS_URL=redis://redis:6379
+      - MASTER_KEY=${MASTER_KEY}
+      - TASKPAY_ACCOUNTS=${TASKPAY_ACCOUNTS}
+      - PROXY_MOSCOW=${PROXY_MOSCOW}
+      - PROXY_SPB=${PROXY_SPB}
+      - WARMUP_MODE=${WARMUP_MODE:-true}
+      - MAX_TASKS_PER_DAY=${MAX_TASKS_PER_DAY:-50}
+      - MAX_EARNINGS_PER_DAY=${MAX_EARNINGS_PER_DAY:-250}
+      - PORT=5000
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+      - ./screenshots:/app/screenshots
+
+volumes:
+  redis_data:

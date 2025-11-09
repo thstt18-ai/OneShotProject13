@@ -1,0 +1,129 @@
+{
+  "profiles": {
+    "casual": {
+      "name": "Обычный пользователь",
+      "typing_wpm": 35,
+      "reading_speed_wpm": 200,
+      "error_rate": 0.06,
+      "pause_probability": 0.3,
+      "activity_hours": {"start": 9, "end": 23},
+      "break_probability": 0.15,
+      "break_duration_min": 5,
+      "break_duration_max": 15,
+      "task_speed": "medium",
+      "characteristics": [
+        "Делает паузы при чтении",
+        "Иногда допускает опечатки",
+        "Регулярно берет перерывы",
+        "Активен в дневное и вечернее время"
+      ]
+    },
+    "fast": {
+      "name": "Быстрый пользователь",
+      "typing_wpm": 50,
+      "reading_speed_wpm": 280,
+      "error_rate": 0.08,
+      "pause_probability": 0.15,
+      "activity_hours": {"start": 8, "end": 22},
+      "break_probability": 0.08,
+      "break_duration_min": 3,
+      "break_duration_max": 10,
+      "task_speed": "fast",
+      "characteristics": [
+        "Быстро печатает",
+        "Меньше пауз",
+        "Короткие перерывы",
+        "Больше ошибок из-за скорости"
+      ]
+    },
+    "slow": {
+      "name": "Медленный пользователь",
+      "typing_wpm": 25,
+      "reading_speed_wpm": 150,
+      "error_rate": 0.04,
+      "pause_probability": 0.45,
+      "activity_hours": {"start": 10, "end": 20},
+      "break_probability": 0.22,
+      "break_duration_min": 8,
+      "break_duration_max": 20,
+      "task_speed": "slow",
+      "characteristics": [
+        "Медленно печатает",
+        "Много пауз на размышление",
+        "Частые перерывы",
+        "Меньше ошибок"
+      ]
+    },
+    "night_owl": {
+      "name": "Ночной пользователь",
+      "typing_wpm": 40,
+      "reading_speed_wpm": 220,
+      "error_rate": 0.07,
+      "pause_probability": 0.25,
+      "activity_hours": {"start": 18, "end": 4},
+      "break_probability": 0.18,
+      "break_duration_min": 10,
+      "break_duration_max": 25,
+      "task_speed": "medium",
+      "characteristics": [
+        "Активен ночью и поздно вечером",
+        "Средняя скорость",
+        "Более длинные перерывы",
+        "Может работать после полуночи"
+      ]
+    },
+    "professional": {
+      "name": "Профессиональный пользователь",
+      "typing_wpm": 45,
+      "reading_speed_wpm": 250,
+      "error_rate": 0.03,
+      "pause_probability": 0.20,
+      "activity_hours": {"start": 9, "end": 18},
+      "break_probability": 0.12,
+      "break_duration_min": 5,
+      "break_duration_max": 12,
+      "task_speed": "fast",
+      "characteristics": [
+        "Работает в офисные часы",
+        "Быстро и аккуратно печатает",
+        "Мало ошибок",
+        "Регулярные короткие перерывы"
+      ]
+    }
+  },
+  "profile_rotation": {
+    "enabled": true,
+    "strategy": "random_weighted",
+    "weights": {
+      "casual": 0.4,
+      "fast": 0.2,
+      "slow": 0.2,
+      "night_owl": 0.1,
+      "professional": 0.1
+    },
+    "change_interval_hours": 24,
+    "notes": "Профили меняются каждые 24 часа для большей естественности"
+  },
+  "common_patterns": {
+    "morning_routine": [
+      "login",
+      "check_notifications",
+      "browse_dashboard",
+      "check_balance"
+    ],
+    "task_routine": [
+      "browse_available_tasks",
+      "read_task_description",
+      "thinking_pause",
+      "accept_task",
+      "complete_task",
+      "submit_result"
+    ],
+    "evening_routine": [
+      "check_completed_tasks",
+      "check_earnings",
+      "check_balance",
+      "logout"
+    ]
+  }
+}

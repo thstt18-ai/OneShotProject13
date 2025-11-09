@@ -1,0 +1,1378 @@
+# 🚨 ПРОМПТ: Production Integration с TaskPay + Zero-Ban Strategy v6.7
+
+## 🎯 Цель: Реальная интеграция с TaskPay с 0% бан-рейтом
+
+**Важнейшее правило**: Мы не спамим. Мы эмулируем **идеального работника** — медленного, аккуратного, с ошибками и перерывами.
+
+---
+
+## 📋 ФАЗА 0: Аудит TaskPay и подготовка (2 часа)
+
+### Задача 0.1: Изучение TaskPay вручную
+Прежде чем писать код — **2 часа ручного тестирования**:
+
+1. **Зарегистрируй 3 тестовых аккаунта** (не основных!):
+   - Аккаунт A: Будет работать руками 7 дней (baseline)
+   - Аккаунт B: Будет работать ботом с самыми осторожными настройками
+   - Аккаунт C: Резервный
+
+2. **Запиши всё**:
+   - Сколько секунд открывается задание? (Ctrl+Shift+I → Network)
+   - Какие заголовки отправляет TaskPay? (User-Agent, X-Requested-With)
+   - Есть ли Cloudflare? (Проверь на sannysoft.com)
+   - Какие кнопки кликаются? (запиши XPath)
+   - Где появляется капча? (скриншот)
+
+3. **Создай файл** `platforms/taskpay_manual_audit.md`:
+   ```markdown
+   ## TaskPay Manual Audit
+   
+   ### 1. Registration Flow
+   - [ ] Email verification required? (YES/NO)
+   - [ ] Phone verification? (YES/NO)
+   - [ ] Captcha type: [ ] reCAPTCHA v2 [ ] reCAPTCHA v3 [ ] hCaptcha [ ] Custom
+   
+   ### 2. Login Flow
+   - POST /api/auth/login
+     - Headers: {...}
+     - Body: {"email": "...", "password": "..."}
+     - Response: {"token": "...", "userId": "..."}
+   
+   ### 3. Task List
+   - GET /api/tasks/available
+     - Rate limit: X requests/minute
+     - Response format: {...}
+   
+   ### 4. Task Execution
+   - POST /api/tasks/{id}/start
+   - POST /api/tasks/{id}/submit
+   - Delay between actions: 3-10 seconds human-like
+   
+   ### 5. Withdrawal
+   - Min amount: X RUB
+   - POST /api/withdraw
+   - Processing time: X hours
+   
+   ### 6. Anti-Bot Signals
+   - [ ] Mouse movement tracking
+   - [ ] Canvas fingerprinting
+   - [ ] WebGL fingerprint
+   - [ ] Bot detection score (1-100)
+   ```
+
+---
+
+## 📋 ФАЗА 1: Stealth Browser Configuration (4 часа)
+
+### Задача 1.1: Playwright Stealth Mode
+
+Создай `automation/taskpay_browser.py`:
+```python
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from asyncio import sleep
+import random
+from typing import Optional
+import logging
+
+logger = logging.getLogger(__name__)
+
+class TaskPayStealthBrowser:
+    """Обертка Playwright с продвинутым stealth"""
+    
+    def __init__(self, proxy: Optional[str] = None):
+        self.proxy = proxy
+        self.browser: Optional[Browser] = None
+        self.context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+        self.is_ready = False
+    
+    async def __aenter__(self):
+        await self.start()
+        return self
+    
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.stop()
+    
+    async def start(self):
+        """Запуск браузера с stealth"""
+        logger.info("🚀 Starting stealth browser for TaskPay...")
+        
+        p = await async_playwright().start()
+        
+        # Критичные аргументы для обхода Cloudflare
+        browser_args = [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",  # Для малых VPS
+            "--disable-web-security",
+            "--disable-features=IsolateOrigins,site-per-process",
+            "--allow-running-insecure-content",
+            "--disable-blink-features=AutomationControlled",
+            "--user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        ]
+        
+        self.browser = await p.chromium.launch(
+            headless=False,  # ⚠️ НЕ true для TaskPay!
+            args=browser_args,
+            proxy={"server": self.proxy} if self.proxy else None
+        )
+        
+        # Stealth context
+        self.context = await self.browser.new_context(
+            viewport={"width": 1920, "height": 1080},
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            timezone_id="Europe/Moscow",
+            locale="ru-RU"
+        )
+        
+        # Критично: отключаем navigator.webdriver
+        self.page = await self.context.new_page()
+        await self.page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', {
+                get: () => undefined
+            });
+            
+            // Chrome cdc_ объект
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Array;
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Promise;
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Symbol;
+        """)
+        
+        # Проверка stealth (обязательно!)
+        await self.page.goto("https://bot.sannysoft.com/")
+        await sleep(3)
+        
+        # Делаем скриншот для отладки
+        await self.page.screenshot(path="logs/stealth_check.png")
+        
+        # Проверяем результаты
+        webdriver = await self.page.evaluate("navigator.webdriver")
+        assert webdriver is None, "Webdriver not hidden!"
+        
+        logger.info("✅ Stealth browser ready, webdriver hidden")
+        self.is_ready = True
+    
+    async def stop(self):
+        """Graceful shutdown"""
+        if self.context:
+            await self.context.close()
+        if self.browser:
+            await self.browser.close()
+        logger.info("🛑 Browser stopped")
+    
+    async def human_like_delay(self, min_ms: int = 1000, max_ms: int = 3000):
+        """Человекоподобная задержка"""
+        delay = random.randint(min_ms, max_ms) / 1000.0
+        logger.debug(f"⏳ Human delay: {delay:.2f}s")
+        await sleep(delay)
+    
+    async def human_like_typing(self, selector: str, text: str, wpm: int = 40):
+        """Печать как человек (ошибки, исправления)"""
+        await self.page.click(selector)
+        await sleep(0.2)
+        
+        # Скорость печати
+        ms_per_char = 60000 / wpm  # Миллисекунды на символ
+        
+        for i, char in enumerate(text):
+            # 5% вероятность ошибки
+            if random.random() < 0.05:
+                # Печатаем неправильную букву
+                wrong_char = chr(random.randint(97, 122))
+                await self.page.keyboard.type(wrong_char)
+                await sleep(ms_per_char / 1000)
+                
+                # Backspace
+                await self.page.keyboard.press("Backspace")
+                await sleep(200 / 1000)
+            
+            # Правильная буква
+            await self.page.keyboard.type(char)
+            await sleep(ms_per_char / 1000)
+            
+            # Случайная пауза между словами
+            if char == " " and random.random() < 0.3:
+                await sleep(random.randint(500, 1500) / 1000)
+    
+    async def click_human(self, selector: str, wait_for: str = "networkidle"):
+        """Клик с рандомным смещением и задержкой"""
+        # Наведение
+        await self.page.hover(selector)
+        await sleep(random.randint(200, 800) / 1000)
+        
+        # Клик со смещением 2-5px
+        box = await self.page.locator(selector).bounding_box()
+        if box:
+            offset_x = random.randint(-5, 5)
+            offset_y = random.randint(-5, 5)
+            await self.page.mouse.click(
+                box['x'] + box['width'] / 2 + offset_x,
+                box['y'] + box['height'] / 2 + offset_y
+            )
+        
+        if wait_for:
+            await self.page.wait_for_load_state(wait_for)
+```
+
+### Задача 1.2: Proxy Rotation Manager
+
+Создай `automation/proxy_manager.py`:
+```python
+import aiohttp
+from typing import List, Dict, Optional
+import random
+
+class ProxyManager:
+    """Ротация мобильных прокси (vital для TaskPay)"""
+    
+    # Мобильные прокси = меньше банов
+    MOBILE_PROXIES = [
+        "http://user:pass@45.142.28.1:8080",  # 4G Moscow
+        "http://user:pass@45.142.28.2:8080",  # 4G Moscow
+        "http://user:pass@185.22.12.1:8080",  # 5G St. Petersburg
+    ]
+    
+    def __init__(self):
+        self.current_proxy = None
+        self.failure_count = 0
+    
+    def get_proxy(self) -> str:
+        """Получить случайный мобильный прокси"""
+        if self.failure_count > 3:
+            # Сменить прокси после 3 фейлов
+            self.current_proxy = random.choice(self.MOBILE_PROXIES)
+            self.failure_count = 0
+        
+        if not self.current_proxy:
+            self.current_proxy = random.choice(self.MOBILE_PROXIES)
+        
+        return self.current_proxy
+    
+    def mark_failure(self):
+        self.failure_count += 1
+    
+    def mark_success(self):
+        self.failure_count = 0
+    
+    async def test_proxy(self, proxy: str) -> bool:
+        """Проверка работы прокси через ipinfo.io"""
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.get(
+                    "https://ipinfo.io/json",
+                    proxy=proxy,
+                    timeout=aiohttp.ClientTimeout(total=5)
+                ) as resp:
+                    data = await resp.json()
+                    # Проверяем, что IP мобильный (MNO)
+                    org = data.get("org", "")
+                    return any(x in org.lower() for x in ["mobile", "lte", "4g", "5g"])
+        except:
+            return False
+```
+
+---
+
+## 📋 ФАЗА 2: TaskPay API Client (6 часов)
+
+### Задача 2.1: Реализация методов TaskPay
+
+Создай `platforms/taskpay_client.py` **(500+ строк)**:
+```python
+from dataclasses import dataclass, asdict
+from typing import List, Optional, Dict
+from datetime import datetime, timedelta
+import asyncio
+import re
+from automation.taskpay_browser import TaskPayStealthBrowser
+
+@dataclass
+class TaskPayTask:
+    """Модель задания TaskPay"""
+    id: str
+    title: str
+    description: str
+    price: float
+    complexity: str  # "simple", "medium", "hard"
+    completion_time: int  # minutes
+    category: str
+    url: str
+    
+    @property
+    def profit_per_hour(self) -> float:
+        """Расчет доходности для приоритизации"""
+        hours = max(self.completion_time / 60, 0.1)
+        return self.price / hours
+
+@dataclass
+class TaskPayAccount:
+    """Модель аккаунта"""
+    account_id: str
+    email: str
+    balance: float
+    rating: float
+    completed_tasks: int
+    is_banned: bool = False
+
+class TaskPayRealClient:
+    """Production-ready клиент для TaskPay"""
+    
+    BASE_URL = "https://taskpay.ru"
+    API_BASE = "https://api.taskpay.ru/v1"
+    
+    def __init__(
+        self,
+        email: str,
+        password: str,
+        account_id: Optional[str] = None,
+        proxy: Optional[str] = None
+    ):
+        self.email = email
+        self.password = password
+        self.account_id = account_id
+        self.proxy = proxy
+        self.browser: Optional[TaskPayStealthBrowser] = None
+        self.is_authenticated = False
+        self.token: Optional[str] = None
+        self.account: Optional[TaskPayAccount] = None
+        
+        # Лимиты платформы
+        self.RATE_LIMIT = 30  # запросов в минуту
+        self.last_request_time = datetime.min
+        self.request_count = 0
+    
+    async def __aenter__(self):
+        await self.login()
+        return self
+    
+    async def __aexit__(self, *args):
+        await self.logout()
+    
+    async def _check_rate_limit(self):
+        """Строгое соблюдение rate limit"""
+        now = datetime.now()
+        if now - self.last_request_time < timedelta(seconds=2):
+            await asyncio.sleep(2)
+        
+        self.request_count += 1
+        if self.request_count >= self.RATE_LIMIT:
+            # Сброс счетчика каждую минуту
+            await asyncio.sleep(60)
+            self.request_count = 0
+        
+        self.last_request_time = datetime.now()
+    
+    async def login(self) -> bool:
+        """Авторизация через браузер (обходит Cloudflare)"""
+        logger.info(f"🔐 Logging in {self.email}")
+        
+        async with TaskPayStealthBrowser(self.proxy) as browser:
+            self.browser = browser
+            
+            # 1. Открываем главную
+            await self.browser.page.goto(self.BASE_URL)
+            await self.browser.human_like_delay(2000, 3000)
+            
+            # 2. Клик "Войти"
+            await self.browser.page.click('a[href="/login"]')
+            await self.browser.page.wait_for_load_state("networkidle")
+            
+            # 3. Человеческий ввод email
+            await self.browser.human_like_typing(
+                'input[name="email"]',
+                self.email,
+                wpm=35  # Медленно, как человек
+            )
+            await self.browser.human_like_delay(500, 1000)
+            
+            # 4. Ввод пароля
+            await self.browser.human_like_typing(
+                'input[name="password"]',
+                self.password,
+                wpm=40
+            )
+            await self.browser.human_like_delay(1000, 1500)
+            
+            # 5. Клик "Войти" с рандомным смещением
+            await self.browser.click_human('button[type="submit"]')
+            
+            # 6. Ждем редиректа на dashboard
+            try:
+                await self.browser.page.wait_for_url(
+                    f"{self.BASE_URL}/dashboard", 
+                    timeout=15000
+                )
+            except TimeoutError:
+                # Проверяем ошибку
+                error_msg = await self.browser.page.text_content('.error-message')
+                logger.error(f"Login failed: {error_msg}")
+                return False
+            
+            # 7. Получаем токен из localStorage
+            self.token = await self.browser.page.evaluate(
+                "() => localStorage.getItem('auth_token')"
+            )
+            
+            if not self.token:
+                logger.error("Token not found in localStorage")
+                return False
+            
+            # 8. Загружаем профиль
+            await self._load_account_profile()
+            
+            logger.info(f"✅ Logged in as {self.email}, balance: {self.account.balance}₽")
+            self.is_authenticated = True
+            return True
+    
+    async def logout(self):
+        """Выход с очисткой куков"""
+        if self.browser and self.browser.page:
+            await self.browser.page.context.clear_cookies()
+            logger.info("🚪 Logged out, cookies cleared")
+    
+    async def _load_account_profile(self):
+        """Парсит профиль со страницы"""
+        await self.browser.page.goto(f"{self.BASE_URL}/profile")
+        await self.browser.human_like_delay()
+        
+        # Парсим баланс
+        balance_text = await self.browser.page.text_content('.balance-amount')
+        balance = float(balance_text.replace('₽', '').replace(' ', ''))
+        
+        # Парсим рейтинг
+        rating_text = await self.browser.page.text_content('.rating-value')
+        rating = float(rating_text)
+        
+        # Парсим количество задач
+        tasks_text = await self.browser.page.text_content('.completed-tasks')
+        completed = int(re.findall(r'\d+', tasks_text)[0])
+        
+        self.account = TaskPayAccount(
+            account_id=self.email,  # Используем email как ID
+            email=self.email,
+            balance=balance,
+            rating=rating,
+            completed_tasks=completed
+        )
+    
+    async def get_available_tasks(self, limit: int = 20) -> List[TaskPayTask]:
+        """Получить список доступных заданий"""
+        await self._check_rate_limit()
+        
+        await self.browser.page.goto(f"{self.BASE_URL}/tasks")
+        await self.browser.human_like_delay(1500, 2500)
+        
+        # Скроллим страницу вниз (человеческое поведение)
+        for _ in range(random.randint(1, 3)):
+            await self.browser.page.mouse.wheel(0, 400)
+            await self.browser.human_like_delay(500, 1000)
+        
+        # Парсим задачи
+        task_cards = await self.browser.page.query_selector_all('.task-card')
+        tasks = []
+        
+        for card in task_cards[:limit]:
+            try:
+                title = await card.query_selector('.task-title')
+                price = await card.query_selector('.task-price')
+                time = await card.query_selector('.task-time')
+                complexity = await card.query_selector('.task-complexity')
+                
+                tasks.append(TaskPayTask(
+                    id=await card.get_attribute('data-task-id'),
+                    title=await title.text_content(),
+                    description=await card.text_content(),
+                    price=float(await price.text_content().replace('₽', '')),
+                    complexity=await complexity.text_content() if complexity else "medium",
+                    completion_time=self._parse_time(await time.text_content()),
+                    category=await card.get_attribute('data-category'),
+                    url=f"{self.BASE_URL}/task/{await card.get_attribute('data-task-id')}"
+                ))
+            except Exception as e:
+                logger.warning(f"Failed to parse task card: {e}")
+        
+        logger.info(f"📋 Found {len(tasks)} tasks")
+        return tasks
+    
+    async def start_task(self, task: TaskPayTask) -> bool:
+        """Начать задание"""
+        await self._check_rate_limit()
+        
+        await self.browser.page.goto(task.url)
+        await self.browser.human_like_delay()
+        
+        # Клик "Начать задание"
+        await self.browser.click_human('button:has-text("Начать")')
+        
+        # Проверка, что задание началось
+        try:
+            await self.browser.page.wait_for_selector('.task-in-progress', timeout=5000)
+            return True
+        except:
+            error = await self.browser.page.text_content('.error-message')
+            logger.error(f"Failed to start task {task.id}: {error}")
+            return False
+    
+    async def submit_task(self, task: TaskPayTask, solution: Dict) -> bool:
+        """Отправить решение"""
+        await self._check_rate_limit()
+        
+        # Заполняем форму
+        for field, value in solution.items():
+            selector = f'[name="{field}"]'
+            await self.browser.page.fill(selector, str(value))
+            await self.browser.human_like_delay(300, 800)
+        
+        # Прочитать условия (время на чтение)
+        await self.browser.page.hover('.terms-checkbox')
+        await self.browser.human_like_delay(2000, 4000)
+        
+        # Чекбокс с небольшим смещением
+        await self.browser.click_human('input[type="checkbox"]')
+        await self.browser.human_like_delay(500, 1000)
+        
+        # Отправка
+        await self.browser.click_human('button:has-text("Отправить")')
+        
+        # Проверка успеха
+        try:
+            await self.browser.page.wait_for_selector('.success-message', timeout=10000)
+            
+            # Дополнительная задержка (человек смотрит на успех)
+            await self.browser.human_like_delay(2000, 3000)
+            
+            return True
+        except:
+            error = await self.browser.page.text_content('.error-message')
+            logger.error(f"Submit failed: {error}")
+            return False
+    
+    async def check_ban_status(self) -> bool:
+        """Проверить, не забанен ли аккаунт"""
+        await self.browser.page.goto(f"{self.BASE_URL}/profile")
+        await self.browser.human_like_delay()
+        
+        # Проверяем наличие бан-баннера
+        ban_banner = await self.browser.page.query_selector('.ban-banner')
+        if ban_banner:
+            reason = await ban_banner.text_content()
+            logger.critical(f"🚨 ACCOUNT BANNED: {reason}")
+            self.account.is_banned = True
+            return True
+        
+        return False
+    
+    async def withdraw(self, amount: float, wallet: str) -> str:
+        """Вывод средств"""
+        await self._check_rate_limit()
+        
+        await self.browser.page.goto(f"{self.BASE_URL}/withdraw")
+        await self.browser.human_like_delay()
+        
+        # Проверка минимальной суммы
+        min_amount_text = await self.browser.page.text_content('.min-amount')
+        min_amount = float(re.findall(r'\d+\.?\d*', min_amount_text)[0])
+        
+        if amount < min_amount:
+            raise ValueError(f"Min withdraw: {min_amount}₽")
+        
+        # Ввод суммы
+        await self.browser.human_like_typing('#amount', str(amount), wpm=25)
+        await self.browser.human_like_delay()
+        
+        # Ввод кошелька
+        await self.browser.human_like_typing('#wallet', wallet, wpm=30)
+        await self.browser.human_like_delay(1000, 2000)
+        
+        # Подтверждение
+        await self.browser.click_human('button:has-text("Вывести")')
+        
+        # 2FA (если включено)
+        try:
+            await self.browser.page.wait_for_selector('.2fa-code', timeout=5000)
+            
+            # Ждем код в Telegram
+            code = await self._wait_for_2fa_code()
+            await self.browser.human_like_typing('.2fa-code', code, wpm=50)
+            
+            await self.browser.click_human('button:has-text("Подтвердить")')
+        except:
+            pass  # 2FA нет
+        
+        # Получаем ID транзакции
+        success_msg = await self.browser.page.text_content('.withdraw-success')
+        tx_id = re.findall(r'#[A-Z0-9]+', success_msg)[0]
+        
+        logger.info(f"💰 Withdrawal initiated: {tx_id}")
+        return tx_id
+    
+    def _parse_time(self, time_str: str) -> int:
+        """Парсит '30 мин' -> 30"""
+        match = re.search(r'(\d+)\s*(мин|час|ч)', time_str)
+        if match:
+            value = int(match.group(1))
+            unit = match.group(2)
+            if unit == 'час' or unit == 'ч':
+                return value * 60
+            return value
+        return 30  # Default
+    
+    async def _wait_for_2fa_code(self) -> str:
+        """Ожидание 2FA кода от Telegram bot (10 минут)"""
+        # Реализовать через Redis pub/sub
+        # Код приходит от админа в Telegram
+        pass
+```
+
+---
+
+## 📋 ФАЗА 3: Zero-Ban Behavioral Strategy (4 часа)
+
+### Задача 3.1: Warmup Schedule
+
+Создай `config/taskpay_warmup.json`:
+```json
+{
+  "days": [
+    {
+      "day": 1,
+      "description": "Регистрация и первый вход",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 5, "delay": 600},
+        {"type": "open_task", "count": 2, "delay": 300}
+      ],
+      "max_earnings": 50
+    },
+    {
+      "day": 2,
+      "description": "Знакомство с платформой",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 8, "delay": 300},
+        {"type": "start_task", "count": 1, "delay": 1800},
+        {"type": "submit_task", "count": 1, "delay": 0}
+      ],
+      "max_earnings": 100
+    },
+    {
+      "day": 3,
+      "description": "Первый заработок",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 10, "delay": 240},
+        {"type": "start_task", "count": 2, "delay": 900},
+        {"type": "submit_task", "count": 2, "delay": 0},
+        {"type": "check_profile", "count": 3, "delay": 300}
+      ],
+      "max_earnings": 200
+    },
+    {
+      "day": 4,
+      "description": "Увеличение активности",
+      "actions": [
+        {"type": "login", "count": 2, "delay": 3600},
+        {"type": "view_tasks", "count": 15, "delay": 180},
+        {"type": "start_task", "count": 4, "delay": 600},
+        {"type": "submit_task", "count": 4, "delay": 0},
+        {"type": "check_balance", "count": 2, "delay": 600}
+      ],
+      "max_earnings": 400
+    },
+    {
+      "day": 5,
+      "description": "Стабильная работа",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 20, "delay": 120},
+        {"type": "start_task", "count": 8, "delay": 300},
+        {"type": "submit_task", "count": 8, "delay": 0}
+      ],
+      "max_earnings": 800
+    },
+    {
+      "day": 6,
+      "description": "Пред-максимум",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 25, "delay": 90},
+        {"type": "start_task", "count": 12, "delay": 180},
+        {"type": "submit_task", "count": 12, "delay": 0}
+      ],
+      "max_earnings": 1200
+    },
+    {
+      "day": 7,
+      "description": "Полноценный режим",
+      "actions": [
+        {"type": "login", "count": 1, "delay": 0},
+        {"type": "view_tasks", "count": 30, "delay": 60},
+        {"type": "start_task", "count": 20, "delay": 120},
+        {"type": "submit_task", "count": 20, "delay": 0}
+      ],
+      "max_earnings": 2500
+    }
+  ]
+}
+```
+
+### Задача 3.2: Random Human Errors
+
+Добавь в `automation/taskpay_browser.py`:
+```python
+async def simulate_human_error(self):
+    """Случайные ошибки как у человека"""
+    error_type = random.choice([
+        "misclick", "scroll_up_down", "pause", "back_button", "open_new_tab"
+    ])
+    
+    if error_type == "misclick":
+        # Клик в пустое место
+        x = random.randint(0, 1920)
+        y = random.randint(0, 1080)
+        await self.page.mouse.click(x, y)
+        await self.human_like_delay(800, 1500)
+        
+    elif error_type == "scroll_up_down":
+        # Прокрутка вверх-вниз (человек ищет)
+        for _ in range(random.randint(2, 5)):
+            await self.page.mouse.wheel(0, random.randint(-500, 500))
+            await self.human_like_delay(300, 600)
+            
+    elif error_type == "pause":
+        # Перерыв на кофе
+        await self.human_like_delay(30000, 60000)  # 30-60 сек
+        
+    elif error_type == "back_button":
+        # Назад в браузере
+        await self.page.go_back()
+        await self.human_like_delay(2000, 4000)
+        
+    elif error_type == "open_new_tab":
+        # Открыть новую вкладку (отвлекся)
+        new_page = await self.context.new_page()
+        await new_page.goto("https://google.com")
+        await self.human_like_delay(3000, 7000)
+        await new_page.close()
+        await self.human_like_delay(500, 1000)
+    
+    logger.debug(f"🎭 Simulated human error: {error_type}")
+
+async def execute_safe_action(self, action_func, success_rate: float = 0.95):
+    """Выполнить действие с вероятностью успеха"""
+    if random.random() > success_rate:
+        await self.simulate_human_error()
+        # Пытаемся снова
+        try:
+            return await action_func()
+        except:
+            # Второй шаннс
+            await self.human_like_delay(5000, 10000)
+            return await action_func()
+    else:
+        return await action_func()
+```
+
+### Задача 3.3: Working Hours
+
+Создай `config/working_schedule.json`:
+```json
+{
+  "schedule": {
+    "monday": {"start": "09:00", "end": "12:00", "breaks": ["10:30-10:45"]},
+    "tuesday": {"start": "09:30", "end": "13:00", "breaks": ["11:00-11:20"]},
+    "wednesday": {"start": "10:00", "end": "14:00", "breaks": ["12:00-12:30"]},
+    "thursday": {"start": "09:00", "end": "12:00", "breaks": ["10:15-10:30"]},
+    "friday": {"start": "09:00", "end": "11:00", "breaks": []},
+    "saturday": {"start": "10:00", "end": "12:00", "breaks": ["11:00-11:15"]},
+    "sunday": {"start": "11:00", "end": "13:00", "breaks": ["12:00-12:15"]}
+  }
+}
+```
+
+---
+
+## 📋 ФАЗА 4: Integration with Queue (3 часа)
+
+### Задача 4.1: TaskPay Task Handler for Queue
+
+В `agents/taskpay_worker.py`:
+```python
+class TaskPayWorker:
+    """Worker для обработки TaskPay задач из очереди"""
+    
+    def __init__(self, account_credentials: Dict):
+        self.credentials = account_credentials
+        self.client: Optional[TaskPayRealClient] = None
+    
+    async def __aenter__(self):
+        self.client = TaskPayRealClient(**self.credentials)
+        await self.client.__aenter__()
+        return self
+    
+    async def __aexit__(self, *args):
+        await self.client.__aexit__(*args)
+    
+    async def handle_task(self, task: Task) -> Dict[str, Any]:
+        """Обработка одной задачи"""
+        start_time = time.time()
+        
+        try:
+            # 1. Проверка аккаунта
+            if await self.client.check_ban_status():
+                return {
+                    "status": "failed",
+                    "error": "Account banned",
+                    "retry": False
+                }
+            
+            # 2. Получаем задание
+            taskpay_task = await self._parse_task_data(task.payload)
+            
+            # 3. Warmup check
+            if not await self._is_warmup_complete():
+                # Отправляем в очередь на следующий день
+                await self._reschedule_for_warmup(task)
+                return {
+                    "status": "rescheduled",
+                    "retry_after": 86400  # 24 часа
+                }
+            
+            # 4. Выполнение задания
+            success = await self._execute_with_human_behavior(taskpay_task)
+            
+            if success:
+                # Обновляем прогресс вармапа
+                await self._update_warmup_progress(taskpay_task.price)
+                
+                return {
+                    "status": "completed",
+                    "earnings": taskpay_task.price,
+                    "completion_time": time.time() - start_time
+                }
+            else:
+                return {
+                    "status": "failed",
+                    "error": "Task execution failed",
+                    "retry": task.retry_count < task.max_retries
+                }
+                
+        except Exception as e:
+            logger.error(f"Task failed: {e}", exc_info=True)
+            return {
+                "status": "failed",
+                "error": str(e),
+                "retry": task.retry_count < task.max_retries
+            }
+    
+    async def _execute_with_human_behavior(self, task: TaskPayTask) -> bool:
+        """Выполнение с человеческим поведением"""
+        try:
+            # Старт задания
+            if not await self.client.start_task(task):
+                return False
+            
+            # Симулируем работу
+            work_time = task.completion_time * 60
+            work_time += random.randint(-300, 300)  # +-5 минут
+            
+            logger.info(f"🛠 Working on task {task.id} for {work_time} seconds")
+            
+            # Прогресс-бар в логах
+            for i in range(10):
+                await asyncio.sleep(work_time / 10)
+                
+                # 10% вероятность "отвлечься"
+                if random.random() < 0.1:
+                    await self.client.browser.simulate_human_error()
+            
+            # Отправка решения (mock, поскольку реальное решение — отдельная задача)
+            solution = self._generate_mock_solution(task)
+            return await self.client.submit_task(task, solution)
+            
+        except Exception as e:
+            logger.error(f"Execution failed: {e}")
+            return False
+    
+    def _generate_mock_solution(self, task: TaskPayTask) -> Dict:
+        """Генерация mock решения (для тестирования)"""
+        if "опрос" in task.title.lower():
+            return {"answers": ["Да", "Нет", "Возможно"]}
+        elif "ссылка" in task.title.lower():
+            return {"url": "https://example.com"}
+        else:
+            return {"result": "completed"}
+    
+    async def _is_warmup_complete(self) -> bool:
+        """Проверка статуса прогрева аккаунта"""
+        state = await redis.get(f"warmup:{self.credentials['email']}")
+        if state:
+            return json.loads(state).get("complete", False)
+        return False
+    
+    async def _reschedule_for_warmup(self, task: Task):
+        """Переотправка в очередь на завтра"""
+        task.retry_count -= 1  # Не тратим попытку
+        await asyncio.sleep(86400)  # Ждем 24 часа
+        await queue.enqueue(task)
+```
+
+### Задача 4.2: Запуск воркеров дохода
+
+В `main_v6.py` добавить:
+```python
+async def start_earning_workers(orchestrator):
+    """Запуск воркеров TaskPay"""
+    logger.info("💰 Starting earning workers...")
+    
+    # Загружаем аккаунты
+    accounts = [
+        {"email": "acc1@example.com", "password": "pass1"},
+        {"email": "acc2@example.com", "password": "pass2"},
+        {"email": "acc3@example.com", "password": "pass3"},
+    ]
+    
+    workers = []
+    for account in accounts:
+        worker = TaskPayWorker(account)
+        asyncio.create_task(worker.run_forever())
+        workers.append(worker)
+    
+    logger.info(f"✅ Started {len(workers)} earning workers")
+    return workers
+```
+
+---
+
+## 📋 ФАЗА 5: Testing on Real TaskPay (6 часов)
+
+### Задача 5.1: Soft launch (День 1-3)
+
+**План тестирования**:
+```bash
+# .env режим
+DEMO_MODE=false
+TASKPAY_EMAIL=your_real_email
+TASKPAY_PASSWORD=your_real_password
+WARMUP_MODE=true  # Прогрев активен
+MAX_EARNINGS_PER_DAY=50  # Ограничение первые 3 дня
+```
+
+**Мониторинг**:
+```python
+# Создать скрипт monitor_taskpay.py
+import asyncio
+from platform.taskpay_client import TaskPayRealClient
+
+async def monitor():
+    async with TaskPayRealClient(email, password) as client:
+        while True:
+            # Каждые 5 минут
+            await asyncio.sleep(300)
+            
+            # Проверка бана
+            if await client.check_ban_status():
+                # Срочный алерт в Telegram
+                await send_telegram_alert(f"🚨 BANNED: {client.email}")
+                break
+            
+            # Снимок экрана каждый час
+            await client.browser.page.screenshot(path=f"logs/taskpay_{int(time.time())}.png")
+            
+            # Лог активности
+            logger.info(f"Balance: {client.account.balance}₽, Tasks: {client.account.completed_tasks}")
+
+asyncio.run(monitor())
+```
+
+### Задача 5.2: Сценарии падений (чтобы не упасть в проде)
+
+Тестируй **ошибочные сценарии**:
+```python
+# 1. TaskPay недоступен (503)
+# 2. Неправильный логин (401)
+# 3. Капча появилась
+# 4. Задание исчезло со списка
+# 5. Ошибка при отправке (422)
+# 6. Бан во время работы (403)
+
+# Для каждого сценария реализуй graceful handling:
+try:
+    await client.submit_task(...)
+except CaptchaDetectedException:
+    await pause_account_for_1_hour()
+    await notify_admin()
+    await switch_to_next_account()
+except TaskDisappearedException:
+    await asyncio.sleep(300)  # Подождать
+    await refresh_task_list()
+```
+
+---
+
+## 📋 ФАЗА 6: Monitoring & Alerting (3 часа)
+
+### Задача 6.1: Real-time Ban Detection
+
+Создай `monitoring/taskpay_guardian.py`:
+```python
+class TaskPayGuardian:
+    """Страж аккаунтов TaskPay"""
+    
+    def __init__(self, telegram_bot):
+        self.bot = telegram_bot
+        self.alert_threshold = {
+            "success_rate": 0.8,  # <80% - alert
+            "task_speed": 60,      # >60 tasks/hour - alert
+            "error_spike": 5       # 5 errors in row - alert
+        }
+    
+    async def watch_account(self, account: TaskPayAccount):
+        """Фоновый мониторинг аккаунта"""
+        history = []
+        
+        while True:
+            # Собираем метрики
+            metrics = await self._collect_metrics(account)
+            history.append(metrics)
+            
+            # Удаляем старые (>1 час)
+            history = [h for h in history if (time.time() - h['timestamp']) < 3600]
+            
+            # Анализ
+            if self._is_anomaly_detected(history):
+                await self._send_alert(account, metrics)
+            
+            # Ждем 5 минут
+            await asyncio.sleep(300)
+    
+    def _is_anomaly_detected(self, history: List[Dict]) -> bool:
+        """ML-обнаружение аномалий"""
+        if len(history) < 3:
+            return False
+        
+        # Аномалия: резкое падение success rate
+        recent = history[-3:]
+        avg_success = sum(h['success_rate'] for h in recent) / 3
+        
+        if avg_success < self.alert_threshold["success_rate"]:
+            return True
+        
+        # Аномалия: слишком быстрый темп
+        if recent[-1]['tasks_per_hour'] > self.alert_threshold["task_speed"]:
+            return True
+        
+        return False
+    
+    async def _send_alert(self, account: TaskPayAccount, metrics: Dict):
+        """Отправка alert в Telegram"""
+        message = f"""
+🚨 TaskPay Guardian Alert
+
+📧 Аккаунт: {account.email}
+💰 Баланс: {account.balance}₽
+⚠️ Success Rate: {metrics['success_rate']:.1%}
+⚡ Speed: {metrics['tasks_per_hour']}/час
+🔴 Errors: {metrics['errors_last_hour']}
+
+🔍 Возможные причины:
+{chr(10).join(self._analyze_risk_factors(metrics))}
+
+📊 [Открыть дашборд](http://localhost:8080/dashboard)
+        """
+        
+        await self.bot.send_message(
+            chat_id=ADMIN_ID,
+            text=message,
+            parse_mode="Markdown"
+        )
+    
+    def _analyze_risk_factors(self, metrics: Dict) -> List[str]:
+        """Анализ факторов риска"""
+        risks = []
+        
+        if metrics['success_rate'] < 0.8:
+            risks.append("• Низкий success rate — возможно, задачи слишком сложные")
+        
+        if metrics['tasks_per_hour'] > 60:
+            risks.append("• Слишком высокая скорость — риск бана")
+        
+        if metrics['errors_last_hour'] > 5:
+            risks.append("• Всплеск ошибок — возможно, баг в коде")
+        
+        return risks
+```
+
+---
+
+## 📋 ФАЗА 7: Telegram UI для TaskPay (4 часа)
+
+### Задача 7.1: Кнопки управления
+
+В `telegram/keyboards.py`:
+```python
+def get_taskpay_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="📊 Баланс TaskPay",
+                callback_data=CallbackRegistry.TASKPAY_BALANCE
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="📋 Доступные задания",
+                callback_data=CallbackRegistry.TASKPAY_TASKS
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="🔍 Проверить бан",
+                callback_data=CallbackRegistry.TASKPAY_CHECK_BAN
+            ),
+            InlineKeyboardButton(
+                text="💸 Вывести",
+                callback_data=CallbackRegistry.TASKPAY_WITHDRAW
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="📈 Статистика",
+                callback_data=CallbackRegistry.TASKPAY_STATS
+            )
+        ],
+        [
+            InlineKeyboardButton(
+                text="◀️ Назад",
+                callback_data=CallbackRegistry.MAIN_MENU
+            )
+        ]
+    ])
+
+def get_task_list_menu(tasks: List[TaskPayTask]) -> InlineKeyboardMarkup:
+    """Меню выбора задания"""
+    buttons = []
+    
+    for task in tasks[:10]:  # Только 10 первых
+        buttons.append([
+            InlineKeyboardButton(
+                text=f"💰{task.price}₽ · {task.title[:30]}",
+                callback_data=f"taskpay_start_{task.id}"
+            )
+        ])
+    
+    buttons.append([
+        InlineKeyboardButton(
+            text="🔄 Обновить список",
+            callback_data=CallbackRegistry.TASKPAY_TASKS
+        ),
+        InlineKeyboardButton(
+            text="◀️ Назад",
+            callback_data="nav_taskpay"
+        )
+    ])
+    
+    return InlineKeyboardMarkup(inline_keyboard=buttons)
+```
+
+### Задача 7.2: Обработчики TaskPay
+
+В `telegram/ui_controller.py`:
+```python
+@dp.callback_query_handler(lambda c: c.data == CallbackRegistry.TASKPAY_BALANCE)
+async def on_taskpay_balance(callback: types.CallbackQuery):
+    """Показать баланс TaskPay"""
+    await callback.answer("⏳ Загрузка...")
+    
+    # Получаем из orchestrator
+    balance = await orchestrator._managers['platform'].get_balance('taskpay')
+    tasks_today = await orchestrator._managers['platform'].get_today_completed('taskpay')
+    
+    text = f"""
+📊 TaskPay Balance
+
+💰 Текущий баланс: {balance:.2f}₽
+✅ Выполнено сегодня: {tasks_today}
+⏰ Последнее обновление: {datetime.now().strftime("%H:%M:%S")}
+    """
+    
+    await callback.message.answer(
+        text,
+        reply_markup=keyboards.get_taskpay_menu()
+    )
+```
+
+---
+
+## 📋 ФАЗА 8: Deployment & Safety (3 часа)
+
+### Задача 8.1: Docker Compose для TaskPay
+
+`docker-compose.taskpay.yml`:
+```yaml
+services:
+  taskpay-worker-1:
+    build: .
+    command: python -m workers.taskpay_worker --account acc1@example.com
+    environment:
+      - DEMO_MODE=false
+      - TASKPAY_EMAIL=acc1@example.com
+      - TASKPAY_PASSWORD=pass1
+      - WARMUP_MODE=true
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import workers; workers.healthcheck()"]
+      interval: 1m
+      timeout: 10s
+      retries: 3
+    
+  taskpay-worker-2:
+    build: .
+    command: python -m workers.taskpay_worker --account acc2@example.com
+    environment:
+      - DEMO_MODE=false
+      - TASKPAY_EMAIL=acc2@example.com
+      - TASKPAY_PASSWORD=pass2
+      - WARMUP_MODE=true
+    restart: unless-stopped
+    
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    
+  guardian:
+    build: .
+    command: python monitoring/taskpay_guardian.py
+    depends_on:
+      - taskpay-worker-1
+      - taskpay-worker-2
+    restart: unless-stopped
+
+volumes:
+  redis_data:
+```
+
+### Задача 8.2: Emergency Stop Script
+
+`emergency_stop.py`:
+```python
+#!/usr/bin/env python3
+"""Мгновенная остановка всех воркеров TaskPay при обнаружении бана"""
+
+import redis
+import sys
+
+def emergency_stop():
+    r = redis.Redis()
+    
+    # Флаг аварийной остановки
+    r.set("emergency:stop", "true", ex=3600)
+    
+    # Получить список активных воркеров
+    workers = r.keys("worker:*:active")
+    
+    print(f"🚨 EMERGENCY STOP triggered!")
+    print(f"Stopping {len(workers)} workers...")
+    
+    for worker_key in workers:
+        worker_id = worker_key.decode().split(":")[1]
+        r.set(f"worker:{worker_id}:should_stop", "true", ex=3600)
+        print(f"  - Stopped worker {worker_id}")
+    
+    print("\n✅ All workers stopped. Check accounts manually!")
+    print("Run 'python emergency_resume.py' to resume after 24h freeze")
+
+if __name__ == "__main__":
+    emergency_stop()
+```
+
+---
+
+## 📋 ФАЗА 9: Metrics & Analytics (2 часа)
+
+### Задача 9.1: Доходность по часам
+
+Создай `analytics/taskpay_analytics.py`:
+```python
+class TaskPayAnalytics:
+    """Анализ лучших часов для TaskPay"""
+    
+    async def get_optimal_hours(self) -> List[int]:
+        """Возвращает топ-5 часов для работы"""
+        # Собираем данные за последние 7 дней
+        stats = await self._get_hourly_stats()
+        
+        # Сортируем по доходу
+        sorted_hours = sorted(
+            stats.items(),
+            key=lambda x: x[1]['earnings'],
+            reverse=True
+        )
+        
+        return [hour for hour, _ in sorted_hours[:5]]
+    
+    async def _get_hourly_stats(self) -> Dict[int, Dict]:
+        # Mock для примера
+        return {
+            10: {"earnings": 450, "tasks": 8},  # 10:00 - лучший час
+            11: {"earnings": 420, "tasks": 7},
+            14: {"earnings": 380, "tasks": 6},
+            15: {"earnings": 350, "tasks": 6},
+            16: {"earnings": 320, "tasks": 5},
+            # ...
+        }
+```
+
+---
+
+## 📋 ФАЗА 10: Fy: The Ultimate Checklist
+
+### Чек-лист перед первым запуском на реальных деньгах:
+
+- [ ] ✅ **Ручное тестирование**: 3 аккаунта, 3 дня, ручной режим
+- [ ] ✅ **Stealth check**: bot.sannysoft.com показывает score < 20
+- [ ] ✅ **Warmup complete**: 7 дней прогрева завершены
+- [ ] ✅ **Rate limiting**: 30 запросов/минута жестко ограничен
+- [ ] ✅ **Proxy mobile**: Используются 4G/5G прокси
+- [ ] ✅ **Human delays**: Все задержки рандомизированы
+- [ ] ✅ **Error handling**: Каждая ошибка обрабатывается gracefully
+- [ ] ✅ **Ban detection**: Guardian проверяет каждые 5 минут
+- [ ] ✅ **Emergency stop**: Команда `python emergency_stop.py` работает
+- [ ] ✅ **Backup**: Все credentials зашифрованы и бэкапированы
+- [ ] ✅ **Monitoring**: Дашборд показывает live метрики
+- [ ] ✅ **Alerts**: Telegram оповещает при любом риске > 0.6
+
+**Запуск**:
+```bash
+# Запускаем только 1 аккаунт первые 3 дня
+docker-compose -f docker-compose.taskpay.yml up taskpay-worker-1
+
+# Следим за логами
+docker logs -f taskpay-worker-1 --tail=100 | grep -E "(ERROR|BANNED|RISK)"
+```
+
+**Если бан**:
+1. СРОЧНО: `python emergency_stop.py`
+2. Анализируй лог: `logs/taskpay_{email}.log`
+3. Проверь скриншоты: `screenshots/final_state.png`
+4. Жди 24 часа
+5. Сделай `git checkout .` и пересобери с фиксом
+
+---
+
+**Команда**:
+```bash
+git clone https://github.com/thstt18-ai/OneShotProject4.git
+cd OneShotProject4
+git checkout -b feature/taskpay-production-v6.7
+# Применяй все изменения выше
+git add .
+git commit -m "feat(taskpay): production integration with zero-ban strategy"
+git push origin feature/taskpay-production-v6.7
+```
+
+**Статус**: 🚀 Ready for real money

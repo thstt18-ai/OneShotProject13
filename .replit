@@ -1,0 +1,80 @@
+modules = ["python-3.11", "web", "bash"]
+
+[nix]
+channel = "stable-25_05"
+packages = ["cargo", "geckodriver", "gitFull", "glibcLocales", "libiconv", "libxcrypt", "libyaml", "openssl", "pkg-config", "playwright-driver", "rustc", "xorg.libxcb", "xorg.libX11", "xorg.libXcomposite", "xorg.libXdamage", "xorg.libXfixes", "libxkbcommon", "nspr", "nss", "dbus", "atk", "at-spi2-atk", "at-spi2-core", "mesa", "alsa-lib", "cups", "cairo", "pango", "libglvnd", "expat", "glib", "gtk3", "xorg.libXrandr"]
+
+[workflows]
+runButton = "Project"
+
+[[workflows.workflow]]
+name = "AI Earning System v6.6"
+mode = "sequential"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "python3 main_v6.py"
+
+[[workflows.workflow]]
+name = "Full System"
+author = 49483895
+mode = "parallel"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python main_taskpay.py"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python -m dashboard.app --port 8080"
+
+[[workflows.workflow]]
+name = "TaskPay System"
+author = 49483895
+mode = "sequential"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python main_taskpay.py"
+
+[[workflows.workflow]]
+name = "TaskPay Production"
+author = 49485632
+mode = "sequential"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python main_taskpay.py"
+
+[[workflows.workflow]]
+name = "Project"
+mode = "parallel"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "workflow.run"
+args = "taskpay-real-system"
+
+[[workflows.workflow]]
+name = "taskpay-real-system"
+author = "agent"
+
+[[workflows.workflow.tasks]]
+task = "shell.exec"
+args = "python main_real.py"
+waitForPort = 5000
+
+[workflows.workflow.metadata]
+outputType = "webview"
+
+[deployment]
+run = ["sh", "-c", "python3 main_v6.py"]
+deploymentTarget = "cloudrun"
+
+[[ports]]
+localPort = 5000
+externalPort = 80
+
+[agent]
+expertMode = true

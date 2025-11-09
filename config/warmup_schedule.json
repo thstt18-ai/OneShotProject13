@@ -1,0 +1,140 @@
+{
+  "warmup_plan": {
+    "description": "7-дневный план прогрева аккаунтов TaskPay",
+    "total_days": 7,
+    "daily_schedules": [
+      {
+        "day": 1,
+        "max_tasks": 3,
+        "max_earnings": 15,
+        "activity_hours": {"start": 10, "end": 18},
+        "task_interval_minutes": {"min": 60, "max": 180},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "view_profile",
+          "check_balance"
+        ],
+        "notes": "Первый день - минимальная активность, только просмотр"
+      },
+      {
+        "day": 2,
+        "max_tasks": 5,
+        "max_earnings": 25,
+        "activity_hours": {"start": 10, "end": 20},
+        "task_interval_minutes": {"min": 45, "max": 150},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_simple_tasks",
+          "check_balance"
+        ],
+        "notes": "Второй день - начинаем выполнять простые задания"
+      },
+      {
+        "day": 3,
+        "max_tasks": 8,
+        "max_earnings": 40,
+        "activity_hours": {"start": 9, "end": 21},
+        "task_interval_minutes": {"min": 30, "max": 120},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_tasks",
+          "rate_tasks",
+          "check_balance"
+        ],
+        "notes": "Третий день - увеличиваем объем"
+      },
+      {
+        "day": 4,
+        "max_tasks": 12,
+        "max_earnings": 60,
+        "activity_hours": {"start": 9, "end": 22},
+        "task_interval_minutes": {"min": 25, "max": 100},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_tasks",
+          "rate_tasks",
+          "send_messages",
+          "check_balance"
+        ],
+        "notes": "Четвертый день - добавляем взаимодействие"
+      },
+      {
+        "day": 5,
+        "max_tasks": 15,
+        "max_earnings": 75,
+        "activity_hours": {"start": 9, "end": 23},
+        "task_interval_minutes": {"min": 20, "max": 80},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_tasks",
+          "rate_tasks",
+          "send_messages",
+          "update_profile",
+          "check_balance"
+        ],
+        "notes": "Пятый день - почти полная активность"
+      },
+      {
+        "day": 6,
+        "max_tasks": 20,
+        "max_earnings": 100,
+        "activity_hours": {"start": 8, "end": 23},
+        "task_interval_minutes": {"min": 15, "max": 60},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_tasks",
+          "rate_tasks",
+          "send_messages",
+          "participate_in_forum",
+          "check_balance"
+        ],
+        "notes": "Шестой день - активное участие"
+      },
+      {
+        "day": 7,
+        "max_tasks": 25,
+        "max_earnings": 125,
+        "activity_hours": {"start": 8, "end": 23},
+        "task_interval_minutes": {"min": 10, "max": 50},
+        "actions": [
+          "login",
+          "browse_tasks",
+          "complete_tasks",
+          "rate_tasks",
+          "send_messages",
+          "participate_in_forum",
+          "refer_friends",
+          "check_balance"
+        ],
+        "notes": "Седьмой день - полная активность, готовы к production"
+      }
+    ],
+    "post_warmup": {
+      "max_tasks_per_day": 50,
+      "max_earnings_per_day": 250,
+      "activity_hours": {"start": 7, "end": 23},
+      "task_interval_minutes": {"min": 5, "max": 30},
+      "notes": "После прогрева - полная production нагрузка"
+    }
+  },
+  "safety_rules": {
+    "never_exceed_max_tasks": true,
+    "never_exceed_max_earnings": true,
+    "respect_activity_hours": true,
+    "randomize_intervals": true,
+    "take_breaks": true,
+    "vary_task_types": true
+  },
+  "emergency_thresholds": {
+    "consecutive_errors": 5,
+    "success_rate_min": 0.75,
+    "hourly_task_limit": 45,
+    "pause_on_anomaly": true
+  }
+}

@@ -1,0 +1,216 @@
+E = false
+
+============================================================
+✅ ВСЕ ОБЯЗАТЕЛЬНЫЕ СЕКРЕТЫ НАСТРОЕНЫ КОРРЕКТНО!
+============================================================
+
+2025-11-07 15:56:50,748 - __main__ - INFO - ✅ Найдено 1 аккаунтов
+2025-11-07 15:56:50,749 - __main__ - INFO - ✅ Найдено 0 прокси
+2025-11-07 15:56:50,841 - utils.redis_queue - ERROR - Redis connection failed: Error Multiple exceptions: [Errno 111] Connect call failed ('127.0.0.1', 6379), [Errno 99] Cannot assign requested address connecting to localhost:6379.
+2025-11-07 15:56:50,843 - utils.redis_queue - ERROR - Redis connection failed: Error Multiple exceptions: [Errno 111] Connect call failed ('127.0.0.1', 6379), [Errno 99] Cannot assign requested address connecting to localhost:6379.
+2025-11-07 15:56:50,843 - utils.redis_queue - INFO - [SYSTEM] [admin] Система запускается...
+2025-11-07 15:56:50,843 - __main__ - INFO - 📊 Запуск Web Dashboard на порту 5000...
+2025-11-07 15:56:53,720 - telegram.web_dashboard - INFO - ✅ Found templates in: web_panel/telegram
+2025-11-07 15:56:53,724 - __main__ - INFO - 🤖 Запуск Telegram Bot...
+2025-11-07 15:56:53,738 - telegram.bot_main - INFO - ✅ Telegram bot initialized. ADMIN_ID: 861887555
+2025-11-07 15:56:53,738 - __main__ - INFO - ✅ Система готова! Откройте панель управления в браузере
+2025-11-07 15:56:53,739 - __main__ - INFO - ============================================================
+2025-11-07 15:56:53,739 - __main__ - INFO - 🌐 Web Dashboard: https://workspace.xhlcyctfui.repl.co
+2025-11-07 15:56:53,739 - __main__ - INFO - 🔑 MASTER_KEY: Value=WKYHIfdqZE1yPc3f4aN_sdwM1FpkpVWmPZ2Ngjot75w=
+2025-11-07 15:56:53,739 - __main__ - INFO - ============================================================
+2025-11-07 15:56:53,739 - __main__ - INFO - 📝 Для доступа к панели:
+2025-11-07 15:56:53,739 - __main__ - INFO -    1. Откройте: https://workspace.xhlcyctfui.repl.co
+2025-11-07 15:56:53,739 - __main__ - INFO -    2. Или с ключом: https://workspace.xhlcyctfui.repl.co?key=Value=WKYHIfdqZE1yPc3f4aN_sdwM1FpkpVWmPZ2Ngjot75w=
+2025-11-07 15:56:53,739 - __main__ - INFO - ============================================================
+2025-11-07 15:56:53,741 - telegram.callback_handlers - INFO - ✅ CallbackHandlers инициализирован с клавиатурами
+2025-11-07 15:56:53,741 - telegram.bot_main - INFO - ✅ Handlers registered (включая CallbackHandlers)
+2025-11-07 15:56:53,741 - telegram.bot_main - INFO - Handlers registered
+2025-11-07 15:56:53,741 - telegram.bot_main - INFO - 🤖 Starting Telegram Bot with Web App: https://workspace.xhlcyctfui.repl.co
+2025-11-07 15:56:53,742 - aiogram.dispatcher - INFO - Start polling
+INFO:     Started server process [4321]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+2025-11-07 15:56:53,771 - utils.redis_queue - ERROR - Redis connection failed: Error Multiple exceptions: [Errno 111] Connect call failed ('127.0.0.1', 6379), [Errno 99] Cannot assign requested address connecting to localhost:6379.
+INFO:     Uvicorn running on http://0.0.0.0:5000 (Press CTRL+C to quit)
+2025-11-07 15:56:53,774 - utils.redis_queue - ERROR - Redis connection failed: Error Multiple exceptions: [Errno 111] Connect call failed ('127.0.0.1', 6379), [Errno 99] Cannot assign requested address connecting to localhost:6379.
+2025-11-07 15:56:53,775 - utils.redis_queue - INFO - [SYSTEM] [admin] Система готова к работе
+2025-11-07 15:56:54,129 - aiogram.dispatcher - INFO - Run polling for bot @zvezdytop_bot id=8272532972 - '🎁 Бесплатные Подарки и Звёзды Gifts'
+2025-11-07 15:56:54,371 - telegram.bot_main - INFO - ✅ Авторизованный доступ user_id: 861887555
+2025-11-07 15:56:54,626 - telegram.callback_handlers - ERROR - ❌ Ошибка обработки callback settings_simulation_mode: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+2025-11-07 15:56:54,750 - telegram.bot_main - ERROR - ❌ Ошибка обработки callback settings_simulation_mode: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+2025-11-07 15:56:54,758 - aiogram.event - INFO - Update id=246074288 is handled. Duration 386 ms by bot id=8272532972
+2025-11-07 15:56:54,893 - aiogram.event - INFO - Update id=246074287 is not handled. Duration 640 ms by bot id=8272532972
+2025-11-07 15:56:54,893 - aiogram.event - ERROR - Cause exception while process update id=246074287 by bot id=8272532972
+TelegramBadRequest: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+Traceback (most recent call last):
+  File "/home/runner/workspace/telegram/callback_handlers.py", line 116, in handle
+    await self._toggle_simulation_mode(callback)
+  File "/home/runner/workspace/telegram/callback_handlers.py", line 821, in _toggle_simulation_mode
+    await callback.answer("⚠️ Система не инициализирована")
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/methods/base.py", line 84, in emit
+    return await bot(self)
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/bot.py", line 485, in __call__
+    return await self.session(self, method, timeout=request_timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 254, in __call__
+    return cast(TelegramType, await middleware(bot, method))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/aiohttp.py", line 185, in make_request
+    response = self.check_response(
+               ^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 120, in check_response
+    raise TelegramBadRequest(method=method, message=description)
+aiogram.exceptions.TelegramBadRequest: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/runner/workspace/telegram/bot_main.py", line 270, in handle_all_callbacks
+    await callback_handlers.handle(callback)
+  File "/home/runner/workspace/telegram/callback_handlers.py", line 172, in handle
+    await callback.answer("❌ Произошла ошибка")
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/methods/base.py", line 84, in emit
+    return await bot(self)
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/bot.py", line 485, in __call__
+    return await self.session(self, method, timeout=request_timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 254, in __call__
+    return cast(TelegramType, await middleware(bot, method))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/aiohttp.py", line 185, in make_request
+    response = self.check_response(
+               ^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 120, in check_response
+    raise TelegramBadRequest(method=method, message=description)
+aiogram.exceptions.TelegramBadRequest: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/dispatcher.py", line 309, in _process_update
+    response = await self.feed_update(bot, update, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/dispatcher.py", line 158, in feed_update
+    response = await self.update.wrap_outer_middleware(
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/middlewares/error.py", line 25, in __call__
+    return await handler(event, data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/middlewares/user_context.py", line 56, in __call__
+    return await handler(event, data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/fsm/middleware.py", line 42, in __call__
+    return await handler(event, data)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/event/telegram.py", line 121, in trigger
+    return await wrapped_inner(event, kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/event/handler.py", line 43, in call
+    return await wrapped()
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/dispatcher.py", line 276, in _listen_update
+    return await self.propagate_event(update_type=update_type, event=event, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/router.py", line 146, in propagate_event
+    return await observer.wrap_outer_middleware(_wrapped, event=event, data=kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/router.py", line 141, in _wrapped
+    return await self._propagate_event(
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/router.py", line 166, in _propagate_event
+    response = await observer.trigger(event, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/event/telegram.py", line 121, in trigger
+    return await wrapped_inner(event, kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/dispatcher/event/handler.py", line 43, in call
+    return await wrapped()
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/telegram/bot_main.py", line 273, in handle_all_callbacks
+    await callback.answer("❌ Ошибка обработки")
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/methods/base.py", line 84, in emit
+    return await bot(self)
+           ^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/bot.py", line 485, in __call__
+    return await self.session(self, method, timeout=request_timeout)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 254, in __call__
+    return cast(TelegramType, await middleware(bot, method))
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/aiohttp.py", line 185, in make_request
+    response = self.check_response(
+               ^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/aiogram/client/session/base.py", line 120, in check_response
+    raise TelegramBadRequest(method=method, message=description)
+aiogram.exceptions.TelegramBadRequest: Telegram server says - Bad Request: query is too old and response timeout expired or query ID is invalid
+INFO:     172.31.92.98:40420 - "GET / HTTP/1.1" 200 OK
+2025-11-07 15:56:56,450 - aiogram.event - INFO - Update id=246074289 is handled. Duration 170 ms by bot id=8272532972
+2025-11-07 15:56:58,110 - aiogram.event - INFO - Update id=246074290 is handled. Duration 156 ms by bot id=8272532972
+2025-11-07 15:56:59,989 - aiogram.event - INFO - Update id=246074291 is handled. Duration 157 ms by bot id=8272532972
+2025-11-07 15:57:00,892 - aiogram.event - INFO - Update id=246074292 is handled. Duration 128 ms by bot id=8272532972
+INFO:     172.31.92.98:50342 - "GET /api/test HTTP/1.1" 200 OK
+2025-11-07 15:57:33,113 - telegram.web_dashboard - INFO - ✅ Authentication successful
+INFO:     172.31.92.98:50348 - "GET /dashboard?key=Value=WKYHIfdqZE1yPc3f4aN_sdwM1FpkpVWmPZ2Ngjot75w= HTTP/1.1" 500 Internal Server Error
+ERROR:    Exception in ASGI application
+Traceback (most recent call last):
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/uvicorn/protocols/http/h11_impl.py", line 403, in run_asgi
+    result = await app(  # type: ignore[func-returns-value]
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/uvicorn/middleware/proxy_headers.py", line 60, in __call__
+    return await self.app(scope, receive, send)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/applications.py", line 1134, in __call__
+    await super().__call__(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/applications.py", line 113, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/middleware/errors.py", line 186, in __call__
+    raise exc
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/middleware/errors.py", line 164, in __call__
+    await self.app(scope, receive, _send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/middleware/cors.py", line 85, in __call__
+    await self.app(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/middleware/exceptions.py", line 63, in __call__
+    await wrap_app_handling_exceptions(self.app, conn)(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/middleware/asyncexitstack.py", line 18, in __call__
+    await self.app(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/routing.py", line 716, in __call__
+    await self.middleware_stack(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/routing.py", line 736, in app
+    await route.handle(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/routing.py", line 290, in handle
+    await self.app(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/routing.py", line 125, in app
+    await wrap_app_handling_exceptions(app, request)(scope, receive, send)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/_exception_handler.py", line 53, in wrapped_app
+    raise exc
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/starlette/_exception_handler.py", line 42, in wrapped_app
+    await app(scope, receive, sender)
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/routing.py", line 111, in app
+    response = await f(request)
+               ^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/routing.py", line 391, in app
+    raw_response = await run_endpoint_function(
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/.pythonlibs/lib/python3.11/site-packages/fastapi/routing.py", line 290, in run_endpoint_function
+    return await dependant.call(**values)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/workspace/telegram/web_dashboard.py", line 262, in dashboard
+    logger.info(f"Dashboard access with key: {key[:10]}...")
+                                              ~~~^^^^^
+TypeError: 'bool' object is not subscriptable
+INFO:     172.31.92.98:56148 - "GET / HTTP/1.1" 200 OK
+2025-11-07 15:57:46,400 - aiogram.event - INFO - Update id=246074293 is handled. Duration 190 ms by bot id=8272532972
+^C2025-11-07 15:58:05,512 - aiogram.dispatcher - WARNING - Received SIGINT signal
+2025-11-07 15:58:05,512 - aiogram.dispatcher - INFO - Polling stopped for bot @zvezdytop_bot id=8272532972 - '🎁 Бесплатные Подарки и Звёзды Gifts'
+2025-11-07 15:58:05,512 - aiogram.dispatcher - INFO - Polling stopped
+INFO:     Shutting down
+INFO:     Waiting for application shutdown.
+INFO:     Application shutdown complete.
+INFO:     Finished server process [4321]
+2025-11-07 15:58:05,663 - aiogram.dispatcher - WARNING - Received SIGINT signal

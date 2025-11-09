@@ -1,0 +1,9 @@
+import os
+
+# Получение MASTER_KEY из переменной окружения
+master_key = os.getenv('MASTER_KEY')
+
+if master_key:
+    print(f"Текущий MASTER_KEY: {master_key}")
+else:
+    print("MASTER_KEY не установлен!")

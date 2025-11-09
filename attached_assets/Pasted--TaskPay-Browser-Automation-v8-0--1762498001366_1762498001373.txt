@@ -1,0 +1,1558 @@
+# 🚀 ОБНОВЛЁННЫЙ ПРОМПТ: TaskPay Browser Automation v8.0
+
+## 🎯 ЦЕЛЬ: Полноценная браузерная автоматизация TaskPay.ru с авторизацией через логин/пароль и интегрированной веб-панелью в Telegram-боте
+
+**Модель работы**: Только browser-based automation, без прямых API вызовов. 100% эмуляция человека через Playwright.
+
+---
+
+## 📋 АНАЛИЗ ТЕКУЩЕГО СОСТОЯНИЯ
+
+### Чего не хватает в репозитории (обязательно создать):
+```
+project/
+├── automation/
+│   ├── stealth_browser.py      # Stealth Playwright браузер
+│   ├── auth_manager.py         # Управление логином/паролем
+│   └── human_emulator.py       # Эмуляция поведения человека
+├── platforms/
+│   ├── taskpay_scraper.py      # Парсинг страниц TaskPay
+│   └── taskpay_executor.py     # Выполнение заданий
+├── agents/
+│   ├── browser_worker.py       # Воркер для браузерных задач
+│   └── warmup_agent.py         # 7-дневный прогрев
+├── telegram/
+│   ├── bot_main.py            # Основной бот с веб-панелью
+│   ├── web_dashboard.py       # FastAPI дашборд для Telegram
+│   └── inline_handler.py      # Inline mode кнопки
+├── monitoring/
+│   ├── ban_guardian.py        # Обнаружение бана
+│   └── screenshot_logger.py   # Скриншоты каждые 5 минут
+├── config/
+│   ├── warmup_schedule.json   # Расписание действий по дням
+│   └── human_profiles.json    # Профили разных "пользователей"
+├── utils/
+│   ├── redis_queue.py         # Очередь задач
+│   └── emergency_stop.py      # Аварийная остановка
+├── web_panel/telegram/        # Шаблоны для Telegram Web App
+│   └── dashboard.html
+├── main_production.py         # Главный скрипт запуска
+├── docker-compose.yml         # Docker оркестрация
+└── requirements.txt           # Все зависимости
+```
+
+---
+
+## 🔐 АВТОРИЗАЦИЯ ЧЕРЕЗ БРАУЗЕР (КРИТИЧНО)
+
+### ФАЗА 1: Stealth Browser с Login Flow
+
+**Файл: `automation/stealth_browser.py`**
+```python
+from playwright.async_api import async_playwright, Browser, BrowserContext, Page
+from typing import Optional, Dict, Any
+import random
+import asyncio
+import logging
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+class TaskPayStealthBrowser:
+    """Ультра-стелс браузер для TaskPay.ru"""
+    
+    def __init__(self, account: Dict[str, str], proxy: Optional[str] = None):
+        self.email = account['email']
+        self.password = account['password']
+        self.proxy = proxy
+        self.browser: Optional[Browser] = None
+        self.context: Optional[BrowserContext] = None
+        self.page: Optional[Page] = None
+        self.is_logged_in = False
+        self.auth_token: Optional[str] = None
+        
+    async def __aenter__(self):
+        await self.launch()
+        return self
+    
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.close()
+    
+    async def launch(self):
+        """Запуск браузера с максимальным стелсом"""
+        logger.info(f"🚀 Launching stealth browser for {self.email}")
+        
+        p = await async_playwright().start()
+        
+        # Критичные аргументы для обхода антибота
+        browser_args = [
+            "--no-sandbox",
+            "--disable-setuid-sandbox",
+            "--disable-dev-shm-usage",
+            "--disable-web-security",
+            "--disable-features=IsolateOrigins,site-per-process",
+            "--allow-running-insecure-content",
+            "--disable-blink-features=AutomationControlled",
+            f"--user-agent={self._get_random_user_agent()}",
+            "--disable-plugins",
+            "--disable-extensions"
+        ]
+        
+        self.browser = await p.chromium.launch(
+            headless=False,  # ⚠️ КРИТИЧНО: TaskPay требует видимый браузер
+            args=browser_args,
+            proxy={"server": self.proxy} if self.proxy else None
+        )
+        
+        # Контекст с человеческими параметрами
+        self.context = await self.browser.new_context(
+            viewport=self._get_random_viewport(),
+            user_agent=self._get_random_user_agent(),
+            timezone_id="Europe/Moscow",
+            locale="ru-RU",
+            geolocation={"latitude": 55.7558, "longitude": 37.6176},  # Москва
+            permissions=["geolocation"]
+        )
+        
+        self.page = await self.context.new_page()
+        
+        # Удаляем следы автоматизации
+        await self.page.add_init_script("""
+            // Убираем webdriver
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+            
+            // Удаляем характерные объекты Playwright
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Array;
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Promise;
+            delete window.cdc_adoQpoasnfa76pfcZLmcfl_Symbol;
+            
+            // Маскируем plugins и languages
+            Object.defineProperty(navigator, 'plugins', { get: () => [1, 2, 3, 4, 5] });
+            Object.defineProperty(navigator, 'languages', { get: () => ['ru-RU', 'ru', 'en-US', 'en'] });
+        """)
+        
+        # Проверка стелса
+        await self._verify_stealth()
+        
+        logger.info("✅ Stealth browser ready")
+    
+    def _get_random_user_agent(self) -> str:
+        """Рандомный UA из пула реальных браузеров"""
+        uas = [
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:109.0) Gecko/20100101 Firefox/121.0",
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36"
+        ]
+        return random.choice(uas)
+    
+    def _get_random_viewport(self) -> Dict[str, int]:
+        """Рандомное разрешение экрана"""
+        viewports = [
+            {"width": 1920, "height": 1080},
+            {"width": 1366, "height": 768},
+            {"width": 1536, "height": 864}
+        ]
+        return random.choice(viewports)
+    
+    async def _verify_stealth(self):
+        """Проверка скрытия автоматизации"""
+        await self.page.goto("https://bot.sannysoft.com/", wait_until="networkidle")
+        await asyncio.sleep(2)
+        
+        # Скриншот для анализа
+        await self.page.screenshot(path=f"logs/stealth_check_{self.email}.png")
+        
+        # Проверяем webdriver
+        webdriver = await self.page.evaluate("navigator.webdriver")
+        if webdriver is not None:
+            logger.critical("🚨 WebDriver detection NOT HIDDEN!")
+            raise Exception("Stealth validation failed")
+        
+        logger.info("✅ Stealth verification passed")
+    
+    async def human_delay(self, min_ms: int = 1000, max_ms: int = 4000):
+        """Человеческая задержка"""
+        delay = random.randint(min_ms, max_ms) / 1000.0
+        logger.debug(f"⏳ Human delay: {delay:.2f}s")
+        await asyncio.sleep(delay)
+    
+    async def human_typing(self, selector: str, text: str, wpm: int = 35):
+        """Печать с ошибками и исправлениями"""
+        await self.page.click(selector)
+        await asyncio.sleep(0.2)
+        
+        ms_per_char = 60000 / wpm
+        
+        for char in text:
+            # 6% шанс ошибки
+            if random.random() < 0.06:
+                wrong_char = chr(random.randint(97, 122))
+                await self.page.keyboard.type(wrong_char)
+                await asyncio.sleep(ms_per_char / 1000)
+                await self.page.keyboard.press("Backspace")
+                await asyncio.sleep(200 / 1000)
+            
+            await self.page.keyboard.type(char)
+            await asyncio.sleep(ms_per_char / 1000)
+            
+            # Пауза между словами
+            if char == " " and random.random() < 0.3:
+                await asyncio.sleep(random.randint(300, 800) / 1000)
+    
+    async def login(self) -> bool:
+        """Авторизация через UI"""
+        logger.info(f"🔐 Logging in {self.email}")
+        
+        await self.page.goto("https://taskpay.ru/login", wait_until="domcontentloaded")
+        await self.human_delay(2000, 3000)
+        
+        # Ввод email
+        await self.human_typing('input[name="email"]', self.email, wpm=30)
+        await self.human_delay(500, 1000)
+        
+        # Ввод пароля
+        await self.human_typing('input[name="password"]', self.password, wpm=40)
+        await self.human_delay(1000, 1500)
+        
+        # Клик по кнопке с рандомным смещением
+        login_button = await self.page.query_selector('button[type="submit"]')
+        if not login_button:
+            logger.error("Login button not found")
+            return False
+        
+        box = await login_button.bounding_box()
+        await self.page.mouse.click(
+            box['x'] + box['width'] / 2 + random.randint(-5, 5),
+            box['y'] + box['height'] / 2 + random.randint(-5, 5)
+        )
+        
+        # Ожидание перехода на дашборд
+        try:
+            await self.page.wait_for_url("**/dashboard", timeout=15000)
+            logger.info(f"✅ Login successful for {self.email}")
+            self.is_logged_in = True
+            
+            # Сохранение куков
+            cookies = await self.context.cookies()
+            await self._save_cookies(cookies)
+            
+            return True
+            
+        except Exception as e:
+            # Проверка ошибки
+            error_msg = await self.page.text_content('.error-message')
+            logger.error(f"Login failed: {error_msg}")
+            await self.page.screenshot(path=f"logs/login_failed_{self.email}.png")
+            return False
+    
+    async def _save_cookies(self, cookies):
+        """Сохранение сессии в Redis"""
+        from utils.redis_queue import RedisQueue
+        queue = RedisQueue()
+        await queue.set(f"session:{self.email}", {"cookies": cookies, "timestamp": datetime.now().isoformat()})
+    
+    async def close(self):
+        """Graceful shutdown"""
+        if self.context:
+            await self.context.close()
+        if self.browser:
+            await self.browser.close()
+        logger.info("🛑 Browser closed")
+```
+
+---
+
+## 🤖 TELEGRAM БОТ С ВЕБ-ПАНЕЛЬЮ
+
+### ФАЗА 2: Inline Web App Dashboard
+
+**Файл: `telegram/bot_main.py`**
+```python
+import asyncio
+import logging
+from aiogram import Bot, Dispatcher, types
+from aiogram.contrib.middlewares.logging import LoggingMiddleware
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, WebAppInfo
+from aiogram.utils import executor
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Конфигурация
+API_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
+ADMIN_ID = int(os.getenv('TELEGRAM_ADMIN_ID'))
+WEB_APP_URL = os.getenv('REPL_URL')  # Авто-конфиг
+
+bot = Bot(token=API_TOKEN)
+dp = Dispatcher(bot)
+dp.middleware.setup(LoggingMiddleware())
+
+# Главное меню с Web App кнопкой
+def get_main_menu() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [
+            InlineKeyboardButton(
+                text="📊 Открыть панель управления",
+                web_app=WebAppInfo(url=f"{WEB_APP_URL}?key={os.getenv('MASTER_KEY')}")
+            )
+        ],
+        [
+            InlineKeyboardButton(text="💰 Баланс", callback_data="balance"),
+            InlineKeyboardButton(text="📋 Задачи", callback_data="tasks")
+        ],
+        [
+            InlineKeyboardButton(text="🔍 Проверить бан", callback_data="check_ban"),
+            InlineKeyboardButton(text="🚨 Стоп", callback_data="emergency_stop")
+        ]
+    ])
+
+@dp.message_handler(commands=['start'])
+async def cmd_start(message: types.Message):
+    """Стартовая команда"""
+    welcome_text = """
+🚀 **TaskPay Automation Bot v8.0**
+
+Это бот для автоматического заработка на TaskPay.ru через браузерную эмуляцию.
+
+**Функции:**
+• 📊 Веб-панель управления (открыть кнопкой ниже)
+• 💰 Просмотр баланса в реальном времени
+• 📋 Доступные задания
+• 🔍 Мониторинг бан-статуса
+• 🚨 Аварийная остановка
+
+**Безопасность:**
+• Stealth browser
+• Human-like behavior
+• Proxy rotation
+• Auto warmup
+    """
+    
+    # Проверяем админа
+    if message.from_user.id != ADMIN_ID:
+        await message.answer("❌ Доступ запрещен")
+        return
+    
+    await message.answer(welcome_text, reply_markup=get_main_menu(), parse_mode="Markdown")
+
+@dp.callback_query_handler(lambda c: c.data == "balance")
+async def check_balance(callback: types.CallbackQuery):
+    """Проверка баланса через inline"""
+    await callback.answer("⏳ Загрузка...")
+    
+    from platforms.taskpay_scraper import TaskPayScraper
+    
+    try:
+        # Получаем данные из Redis
+        from utils.redis_queue import RedisQueue
+        queue = RedisQueue()
+        balance = await queue.get("taskpay:balance:total")
+        
+        text = f"""
+💰 **Текущий баланс:** {float(balance or 0):.2f}₽
+⏰ **Обновлено:** {datetime.now().strftime('%H:%M:%S')}
+        """
+        await callback.message.answer(text, reply_markup=get_main_menu())
+        
+    except Exception as e:
+        logger.error(f"Balance check error: {e}")
+        await callback.message.answer("❌ Ошибка при проверке баланса")
+
+@dp.callback_query_handler(lambda c: c.data == "emergency_stop")
+async def emergency_stop(callback: types.CallbackQuery):
+    """Аварийная остановка"""
+    await callback.answer("🚨 Активация...", show_alert=True)
+    
+    from utils.emergency_stop import trigger_emergency_stop
+    
+    success = await trigger_emergency_stop()
+    
+    if success:
+        await callback.message.answer(
+            "✅ Emergency stop активирован! Все воркеры остановлены.",
+            reply_markup=get_main_menu()
+        )
+        # Уведомляем админа
+        await bot.send_message(ADMIN_ID, f"🚨 Emergency stop triggered by {callback.from_user.id}")
+    else:
+        await callback.message.answer("❌ Ошибка активации emergency stop")
+
+@dp.callback_query_handler(lambda c: c.data == "check_ban")
+async def check_ban_status(callback: types.CallbackQuery):
+    """Проверка статуса бана"""
+    await callback.answer("⏳ Проверка...", show_alert=False)
+    
+    from monitoring.ban_guardian import BanGuardian
+    
+    guardian = BanGuardian()
+    is_banned = await guardian.check_all_accounts()
+    
+    if is_banned:
+        await callback.message.answer(
+            "🚨 **ОБНАРУЖЕН БАН!**\n\nСистема автоматически остановлена.",
+            reply_markup=get_main_menu(),
+            parse_mode="Markdown"
+        )
+    else:
+        await callback.message.answer(
+            "✅ Все аккаунты в норме. Бан не обнаружен.",
+            reply_markup=get_main_menu()
+        )
+
+if __name__ == '__main__':
+    logger.info(f"🚀 Starting Telegram Bot with Web App: {WEB_APP_URL}")
+    executor.start_polling(dp, skip_updates=True)
+```
+
+---
+
+## 📊 ПЬЛНАЯ ВЕБ-ПАНЕЛЬ ДЛЯ TELEGRAM WEB APP
+
+**Файл: `telegram/web_dashboard.py`** (FastAPI для встроенной панели)
+```python
+from fastapi import FastAPI, Request, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.templating import Jinja2Templates
+from fastapi.middleware.cors import CORSMiddleware
+import redis.asyncio as redis
+import os
+import json
+from datetime import datetime
+import logging
+
+app = FastAPI(title="TaskPay Web Dashboard", docs_url=None, redoc_url=None)
+
+# CORS для Telegram
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["https://web.telegram.org", "https://*.telegram.org"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Кэширование
+templates = Jinja2Templates(directory="web_panel/telegram")
+
+# Redis
+def get_redis():
+    return redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"), decode_responses=True)
+
+# Master Key auth
+MASTER_KEY = os.getenv("MASTER_KEY", "default-master-key-change-in-production")
+
+def verify_master_key(key: str = Query(...)):
+    if key != MASTER_KEY:
+        raise HTTPException(status_code=401, detail="Invalid MASTER_KEY")
+    return True
+
+@app.get("/", response_class=HTMLResponse)
+async def dashboard(request: Request, key: str = Depends(verify_master_key)):
+    """Главная страница дашборда для Telegram Web App"""
+    return templates.TemplateResponse("dashboard.html", {
+        "request": request,
+        "web_app_version": "8.0",
+        "master_key": MASTER_KEY
+    })
+
+@app.get("/api/status")
+async def get_status(key: str = Depends(verify_master_key), redis_client = Depends(get_redis)):
+    """Получение полного статуса системы"""
+    try:
+        # Метрики
+        balance = await redis_client.get("taskpay:balance:total") or "0"
+        tasks_today = await redis_client.get("taskpay:tasks:today:count") or "0"
+        earnings_today = await redis_client.get("taskpay:earnings:today") or "0"
+        active_workers = len(await redis_client.keys("worker:*:active")) or 0
+        ban_detected = await redis_client.get("taskpay:ban:detected") or "false"
+        
+        # Аккаунты
+        accounts_raw = await redis_client.get("taskpay:accounts:all")
+        accounts = json.loads(accounts_raw) if accounts_raw else []
+        
+        # История за 24 часа
+        history = []
+        for i in range(24):
+            hour_key = f"taskpay:earnings:hour:{i}"
+            hour_value = await redis_client.get(hour_key) or "0"
+            history.append(float(hour_value))
+        
+        return {
+            "success": True,
+            "data": {
+                "balance": float(balance),
+                "earnings_today": float(earnings_today),
+                "tasks_today": int(tasks_today),
+                "active_workers": active_workers,
+                "ban_detected": ban_detected == "true",
+                "accounts": accounts,
+                "hourly_history": history,
+                "updated_at": datetime.now().isoformat()
+            }
+        }
+    except Exception as e:
+        logging.error(f"Status error: {e}")
+        return {"success": False, "error": str(e)}
+
+@app.post("/api/workers/control")
+async def control_workers(action: str, key: str = Depends(verify_master_key), redis_client = Depends(get_redis)):
+    """Управление воркерами"""
+    if action not in ["start", "stop", "resume"]:
+        raise HTTPException(status_code=400, detail="Invalid action")
+    
+    await redis_client.set("workers:control:global", action, ex=86400)
+    return {"success": True, "action": action}
+
+@app.post("/api/emergency-stop")
+async def emergency_stop(key: str = Depends(verify_master_key), redis_client = Depends(get_redis)):
+    """Аварийная остановка"""
+    await redis_client.set("emergency:stop:global", "true", ex=3600)
+    # Останавливаем все воркеры
+    workers = await redis_client.keys("worker:*:active")
+    for worker_key in workers:
+        worker_id = worker_key.split(":")[1]
+        await redis_client.set(f"worker:{worker_id}:should_stop", "true", ex=3600)
+    
+    return {"success": True, "stopped_workers": len(workers)}
+
+@app.get("/api/logs")
+async def get_logs(key: str = Depends(verify_master_key), redis_client = Depends(get_redis)):
+    """Получение последних логов"""
+    logs = await redis_client.lrange("logs:recent", 0, 99) or []
+    return {"logs": logs}
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.getenv("PORT", 8080))
+    uvicorn.run(app, host="0.0.0.0", port=port)
+```
+
+**Файл: `web_panel/telegram/dashboard.html`**
+```html
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>TaskPay Dashboard</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #1a1a2e; color: #fff; padding: 15px; }
+        .header { text-align: center; margin-bottom: 20px; padding: 15px; background: #16213e; border-radius: 12px; }
+        .metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
+        .metric { background: #0f3460; padding: 15px; border-radius: 10px; text-align: center; }
+        .metric-value { font-size: 1.8em; font-weight: bold; color: #4fbdba; }
+        .metric-label { font-size: 0.8em; opacity: 0.7; margin-top: 5px; }
+        .ban-alert { background: #c81912; color: #fff; padding: 12px; border-radius: 10px; display: none; text-align: center; }
+        .controls { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 20px; }
+        button { background: #4fbdba; color: #fff; border: none; padding: 12px; border-radius: 8px; font-weight: 600; cursor: pointer; }
+        button:active { opacity: 0.7; }
+        button.danger { background: #c81912; }
+        #hourlyChart { max-height: 200px; }
+        .logs { background: #000; padding: 10px; border-radius: 8px; font-family: monospace; font-size: 11px; height: 150px; overflow-y: scroll; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>📊 TaskPay Dashboard</h1>
+        <div id="status">⏳ Загрузка...</div>
+    </div>
+
+    <div id="banAlert" class="ban-alert">
+        🚨 Обнаружен бан! Система остановлена.
+    </div>
+
+    <div class="metrics">
+        <div class="metric">
+            <div class="metric-value" id="balance">0.00₽</div>
+            <div class="metric-label">Баланс</div>
+        </div>
+        <div class="metric">
+            <div class="metric-value" id="earningsToday">0.00₽</div>
+            <div class="metric-label">Заработано сегодня</div>
+        </div>
+        <div class="metric">
+            <div class="metric-value" id="tasksToday">0</div>
+            <div class="metric-label">Выполнено задач</div>
+        </div>
+        <div class="metric">
+            <div class="metric-value" id="activeWorkers">0</div>
+            <div class="metric-label">Активные воркеры</div>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button onclick="startWorkers()">▶️ Старт</button>
+        <button onclick="stopWorkers()">⏸️ Стоп</button>
+        <button class="danger" onclick="emergencyStop()" style="grid-column: span 2;">🚨 Аварийная остановка</button>
+    </div>
+
+    <div>
+        <h3>📈 Доходность по часам</h3>
+        <canvas id="hourlyChart"></canvas>
+    </div>
+
+    <div>
+        <h3>📝 Последние логи</h3>
+        <div class="logs" id="logs">Подключение...</div>
+    </div>
+
+    <script>
+        const API_BASE = window.location.origin;
+        const masterKey = new URLSearchParams(window.location.search).get('key');
+        let chart = null;
+
+        // Инициализация Telegram Web App
+        const tg = window.Telegram?.WebApp;
+        if (tg) {
+            tg.ready();
+            tg.expand();
+        }
+
+        async function fetchAPI(endpoint, method = 'GET') {
+            const res = await fetch(`${API_BASE}/api/${endpoint}?key=${masterKey}`, { method });
+            return res.json();
+        }
+
+        function initChart() {
+            const ctx = document.getElementById('hourlyChart').getContext('2d');
+            chart = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: Array.from({length: 24}, (_, i) => `${i}:00`),
+                    datasets: [{
+                        label: '₽/час',
+                        data: new Array(24).fill(0),
+                        borderColor: '#4fbdba',
+                        backgroundColor: 'rgba(79, 189, 186, 0.1)',
+                        tension: 0.4
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    plugins: { legend: { display: false } },
+                    scales: { x: { display: false }, y: { beginAtZero: true } }
+                }
+            });
+        }
+
+        async function updateDashboard() {
+            try {
+                const { success, data, error } = await fetchAPI('status');
+                
+                if (!success) {
+                    document.getElementById('status').textContent = `🔴 Ошибка: ${error}`;
+                    return;
+                }
+
+                // Обновляем метрики
+                document.getElementById('balance').textContent = data.balance.toFixed(2) + '₽';
+                document.getElementById('earningsToday').textContent = data.earnings_today.toFixed(2) + '₽';
+                document.getElementById('tasksToday').textContent = data.tasks_today;
+                document.getElementById('activeWorkers').textContent = data.active_workers;
+                document.getElementById('status').textContent = '🟢 Активно';
+                
+                // Ban alert
+                document.getElementById('banAlert').style.display = data.ban_detected ? 'block' : 'none';
+                
+                // Обновляем график
+                if (chart) {
+                    chart.data.datasets[0].data = data.hourly_history;
+                    chart.update('none');
+                }
+                
+            } catch (e) {
+                document.getElementById('status').textContent = `🔴 Ошибка сети: ${e.message}`;
+            }
+        }
+
+        async function startWorkers() {
+            await fetchAPI('workers/control?action=start', 'POST');
+            tg?.showAlert('✅ Воркеры запущены');
+        }
+
+        async function stopWorkers() {
+            await fetchAPI('workers/control?action=stop', 'POST');
+            tg?.showAlert('⏸️ Воркеры остановлены');
+        }
+
+        async function emergencyStop() {
+            if (confirm('🚨 Точно остановить все воркеры?')) {
+                await fetchAPI('emergency-stop', 'POST');
+                tg?.showAlert('🚨 Аварийная остановка выполнена!');
+            }
+        }
+
+        // Запуск обновлений
+        window.onload = () => {
+            initChart();
+            updateDashboard();
+            setInterval(updateDashboard, 3000); // Обновляем каждые 3 секунды
+        };
+    </script>
+</body>
+</html>
+```
+
+---
+
+## 🔄 ОЧЕРЕДЬ ЗАДАЧ И ВОРКЕРЫ
+
+**Файл: `utils/redis_queue.py`**
+```python
+import redis.asyncio as redis
+import json
+from typing import Any, Optional, List
+from datetime import datetime, timedelta
+import logging
+
+logger = logging.getLogger(__name__)
+
+class RedisQueue:
+    """Redis-based очередь для задач и метрик"""
+    
+    def __init__(self):
+        self.client = redis.Redis.from_url(
+            os.getenv("REDIS_URL", "redis://localhost:6379"),
+            decode_responses=True
+        )
+    
+    # --- Очередь задач ---
+    
+    async def enqueue(self, task: Dict[str, Any]) -> str:
+        """Добавить задачу в очередь"""
+        task_id = f"task:{datetime.now().timestamp()}:{hash(json.dumps(task))}"
+        await self.client.rpush("queue:taskpay:tasks", json.dumps({
+            "id": task_id,
+            "payload": task,
+            "created_at": datetime.now().isoformat(),
+            "retry_count": 0,
+            "max_retries": 3
+        }))
+        return task_id
+    
+    async def dequeue(self) -> Optional[Dict[str, Any]]:
+        """Взять задачу из очереди"""
+        task_data = await self.client.lpop("queue:taskpay:tasks")
+        return json.loads(task_data) if task_data else None
+    
+    async def get_queue_size(self) -> int:
+        """Размер очереди"""
+        return await self.client.llen("queue:taskpay:tasks")
+    
+    # --- Метрики ---
+    
+    async def set_metric(self, key: str, value: Any, ttl: int = None):
+        """Установить метрику"""
+        await self.client.set(f"metric:{key}", str(value))
+        if ttl:
+            await self.client.expire(f"metric:{key}", ttl)
+    
+    async def get_metric(self, key: str) -> Optional[str]:
+        """Получить метрику"""
+        return await self.client.get(f"metric:{key}")
+    
+    async def increment_metric(self, key: str, amount: int = 1):
+        """Инкремент метрики"""
+        await self.client.incrby(f"metric:{key}", amount)
+    
+    # --- Сессии ---
+    
+    async def set_session(self, key: str, data: Dict[str, Any]):
+        """Сохранить сессию"""
+        await self.client.setex(
+            f"session:{key}",
+            86400,  # 24 часа
+            json.dumps(data)
+        )
+    
+    async def get_session(self, key: str) -> Optional[Dict[str, Any]]:
+        """Получить сессию"""
+        data = await self.client.get(f"session:{key}")
+        return json.loads(data) if data else None
+    
+    # --- Логи ---
+    
+    async def log(self, level: str, message: str, account: str = None):
+        """Добавить лог"""
+        log_entry = {
+            "timestamp": datetime.now().isoformat(),
+            "level": level,
+            "message": message,
+            "account": account
+        }
+        await self.client.lpush("logs:recent", json.dumps(log_entry))
+        await self.client.ltrim("logs:recent", 0, 999)  # Оставляем последние 1000
+        
+        # Также пишем в файл
+        logger.log(getattr(logging, level.upper()), f"[{account}] {message}")
+```
+
+**Файл: `agents/browser_worker.py`**
+```python
+import asyncio
+from typing import Dict, Any
+import logging
+from datetime import datetime, timedelta
+import random
+
+from automation.stealth_browser import TaskPayStealthBrowser
+from platforms.taskpay_scraper import TaskPayScraper
+from utils.redis_queue import RedisQueue
+from utils.emergency_stop import check_emergency_stop
+
+logger = logging.getLogger(__name__)
+
+class BrowserWorker:
+    """Воркер для выполнения задач в браузере"""
+    
+    def __init__(self, account: Dict[str, str], proxy: str = None):
+        self.account = account
+        self.proxy = proxy
+        self.queue = RedisQueue()
+        self.is_running = False
+        self.earnings_today = 0
+        self.tasks_today = 0
+    
+    async def run_forever(self):
+        """Бесконечный цикл воркера"""
+        logger.info(f"🚀 Starting worker for {self.account['email']}")
+        self.is_running = True
+        
+        while self.is_running:
+            try:
+                # Проверка аварийной остановки
+                if await check_emergency_stop():
+                    logger.critical("🚨 Emergency stop detected, halting worker")
+                    break
+                
+                # Проверка времени работы (не ночью)
+                if not self._is_working_hours():
+                    logger.info("🌙 Non-working hours, sleeping 1 hour")
+                    await asyncio.sleep(3600)
+                    continue
+                
+                # Проверка warmup статуса
+                if not await self._is_warmup_complete():
+                    logger.info("⏳ Warmup in progress, skipping tasks")
+                    await asyncio.sleep(300)
+                    continue
+                
+                # Берем задачу из очереди
+                task = await self.queue.dequeue()
+                if not task:
+                    logger.debug("No tasks in queue, waiting")
+                    await asyncio.sleep(30)
+                    continue
+                
+                # Выполняем задачу
+                success = await self._execute_task(task)
+                
+                if success:
+                    await self.queue.increment_metric("taskpay:tasks:today:count")
+                    await self.queue.increment_metric("taskpay:earnings:today", task['payload'].get('price', 0))
+                
+            except Exception as e:
+                logger.error(f"Worker error: {e}", exc_info=True)
+                await asyncio.sleep(60)  # Пауза после ошибки
+    
+    async def _execute_task(self, task: Dict[str, Any]) -> bool:
+        """Выполнение одной задачи"""
+        logger.info(f"🛠 Executing task {task['id']}")
+        
+        async with TaskPayStealthBrowser(self.account, self.proxy) as browser:
+            try:
+                # Логин если нужно
+                if not browser.is_logged_in:
+                    if not await browser.login():
+                        return False
+                    await asyncio.sleep(5)
+                
+                # Загрузка страницы задания
+                await browser.page.goto(task['payload']['url'])
+                await browser.human_delay(1500, 2500)
+                
+                # Скроллинг (человеческое поведение)
+                for _ in range(random.randint(1, 3)):
+                    await browser.page.mouse.wheel(0, random.randint(300, 600))
+                    await browser.human_delay(500, 1000)
+                
+                # Начать задание
+                start_btn = await browser.page.query_selector('button:has-text("Начать")')
+                if start_btn:
+                    await browser.human_delay(500, 1000)
+                    await start_btn.click()
+                
+                # Выполнение (эмуляция работы)
+                work_time = task['payload'].get('completion_time', 30) * 60
+                work_time += random.randint(-180, 180)  # +/-3 минуты
+                
+                logger.info(f"⏳ Working for {work_time} seconds")
+                
+                # Прогресс с паузами
+                for i in range(10):
+                    await asyncio.sleep(work_time / 10)
+                    
+                    # 15% шанс "отвлечься"
+                    if random.random() < 0.15:
+                        await browser.simulate_human_error()
+                
+                # Отправка решения
+                await self._submit_solution(browser, task)
+                
+                # Скриншот успеха
+                await browser.page.screenshot(path=f"logs/success_{task['id']}.png")
+                
+                logger.info(f"✅ Task {task['id']} completed")
+                return True
+                
+            except Exception as e:
+                logger.error(f"Task execution failed: {e}")
+                await browser.page.screenshot(path=f"logs/error_{task['id']}.png")
+                return False
+    
+    async def _submit_solution(self, browser, task: Dict[str, Any]):
+        """Отправка решения"""
+        # Заполнение полей
+        for field, value in task['payload'].get('fields', {}).items():
+            selector = f'[name="{field}"]'
+            await browser.human_delay(300, 800)
+            await browser.human_typing(selector, str(value), wpm=45)
+        
+        # Чтение условий
+        terms = await browser.page.query_selector('.terms-checkbox')
+        if terms:
+            await terms.scroll_into_view_if_needed()
+            await browser.human_delay(2000, 4000)
+            await terms.click()
+        
+        # Submit
+        submit_btn = await browser.page.query_selector('button:has-text("Отправить")')
+        if submit_btn:
+            await browser.human_delay(500, 1000)
+            await submit_btn.click()
+            await browser.human_delay(2000, 3000)
+    
+    def _is_working_hours(self) -> bool:
+        """Проверка рабочих часов (9:00-23:00, без 14:00-15:00 обед)"""
+        now = datetime.now()
+        hour = now.hour
+        
+        if hour < 9 or hour >= 23:
+            return False
+        
+        if hour == 14:  # Обед
+            return False
+        
+        return True
+    
+    async def _is_warmup_complete(self) -> bool:
+        """Проверка завершения прогрева"""
+        from utils.redis_queue import RedisQueue
+        queue = RedisQueue()
+        
+        warmup_state = await queue.get_metric(f"warmup:{self.account['email']}")
+        if warmup_state:
+            return json.loads(warmup_state).get("complete", False)
+        
+        return False
+```
+
+---
+
+## 🛡 СИСТЕМА ОБНАРУЖЕНИЯ БАНА
+
+**Файл: `monitoring/ban_guardian.py`**
+```python
+import asyncio
+import logging
+from datetime import datetime
+from typing import List, Dict
+import json
+
+from automation.stealth_browser import TaskPayStealthBrowser
+from utils.redis_queue import RedisQueue
+from telegram.bot_main import send_admin_alert
+
+logger = logging.getLogger(__name__)
+
+class BanGuardian:
+    """Система раннего обнаружения бана"""
+    
+    def __init__(self):
+        self.queue = RedisQueue()
+        self.alert_threshold = {
+            "success_rate": 0.75,  # <75% = тревога
+            "task_speed": 45,      # >45 задач/час = тревога
+            "consecutive_errors": 5 # 5 ошибок подряд = тревога
+        }
+    
+    async def watch_account(self, account: Dict[str, str]):
+        """Фоновый мониторинг аккаунта"""
+        logger.info(f"👁️  Starting guardian for {account['email']}")
+        
+        while True:
+            try:
+                # Сбор метрик за последний час
+                metrics = await self._collect_metrics(account)
+                
+                # Анализ аномалий
+                if await self._is_anomaly_detected(account, metrics):
+                    await self._handle_anomaly(account, metrics)
+                
+                # Проверка бан-страницы
+                if await self._check_ban_page(account):
+                    await self._handle_ban_detected(account)
+                
+                await asyncio.sleep(300)  # Каждые 5 минут
+                
+            except Exception as e:
+                logger.error(f"Guardian error for {account['email']}: {e}")
+                await asyncio.sleep(60)
+    
+    async def _collect_metrics(self, account: Dict[str, str]) -> Dict[str, float]:
+        """Сбор метрик за последний час"""
+        hour_key = datetime.now().hour
+        
+        tasks_done = int(await self.queue.get_metric(f"account:{account['email']}:tasks:{hour_key}") or 0)
+        errors = int(await self.queue.get_metric(f"account:{account['email']}:errors:{hour_key}") or 0)
+        earnings = float(await self.queue.get_metric(f"account:{account['email']}:earnings:{hour_key}") or 0)
+        
+        total_attempts = tasks_done + errors
+        success_rate = tasks_done / total_attempts if total_attempts > 0 else 1.0
+        
+        return {
+            "tasks_done": tasks_done,
+            "errors": errors,
+            "success_rate": success_rate,
+            "earnings": earnings,
+            "tasks_per_hour": tasks_done
+        }
+    
+    async def _is_anomaly_detected(self, account: Dict[str, str], metrics: Dict[str, float]) -> bool:
+        """ML-анализ аномалий"""
+        # Аномалия: резкое падение успешности
+        if metrics["success_rate"] < self.alert_threshold["success_rate"]:
+            logger.warning(f"⚠️ Low success rate for {account['email']}: {metrics['success_rate']:.1%}")
+            return True
+        
+        # Аномалия: слишком высокая скорость
+        if metrics["tasks_per_hour"] > self.alert_threshold["task_speed"]:
+            logger.warning(f"⚠️ Too fast for {account['email']}: {metrics['tasks_per_hour']} tasks/hour")
+            return True
+        
+        # Аномалия: всплеск ошибок
+        if metrics["errors"] >= self.alert_threshold["consecutive_errors"]:
+            logger.warning(f"⚠️ Error spike for {account['email']}: {metrics['errors']} errors")
+            return True
+        
+        return False
+    
+    async def _check_ban_page(self, account: Dict[str, str]) -> bool:
+        """Проверка страницы на наличие бан-баннера"""
+        try:
+            async with TaskPayStealthBrowser(account) as browser:
+                await browser.page.goto("https://taskpay.ru/profile", wait_until="networkidle")
+                await asyncio.sleep(2)
+                
+                # Ищем индикаторы бана
+                ban_selectors = [
+                    '.ban-banner',
+                    '.account-suspended',
+                    '.access-denied',
+                    'text=/заблокирован|бан|suspended/i'
+                ]
+                
+                for selector in ban_selectors:
+                    if await browser.page.query_selector(selector):
+                        await browser.page.screenshot(path=f"logs/ban_detected_{account['email']}_{int(datetime.now().timestamp())}.png")
+                        return True
+                
+                return False
+                
+        except Exception as e:
+            logger.error(f"Ban check error: {e}")
+            return False
+    
+    async def _handle_anomaly(self, account: Dict[str, str], metrics: Dict[str, float]):
+        """Обработка аномалии"""
+        message = f"""
+🚨 **Guardian Alert: {account['email']}**
+
+📊 Метрики:
+• Success Rate: {metrics['success_rate']:.1%}
+• Speed: {metrics['tasks_per_hour']} задач/час
+• Errors: {metrics['errors']}
+
+⏸️ Аккаунт приостановлен на 2 часа
+        """
+        
+        await send_admin_alert(message)
+        
+        # Останавливаем аккаунт
+        await self.queue.set_metric(f"account:{account['email']}:paused", "true", ttl=7200)
+    
+    async def _handle_ban_detected(self, account: Dict[str, str]):
+        """Обработка бана"""
+        logger.critical(f"🚨 BAN DETECTED: {account['email']}")
+        
+        # Аварийная остановка
+        from utils.emergency_stop import trigger_emergency_stop
+        await trigger_emergency_stop()
+        
+        # Алерт
+        await send_admin_alert(f"🚨🚨🚨 BAN DETECTED: {account['email']}\nСистема остановлена!")
+    
+    async def check_all_accounts(self) -> bool:
+        """Проверка всех аккаунтов разом"""
+        accounts_raw = await self.queue.get_metric("taskpay:accounts:all")
+        if not accounts_raw:
+            return False
+        
+        accounts = json.loads(accounts_raw)
+        
+        for account in accounts:
+            if await self._check_ban_page(account):
+                return True
+        
+        return False
+```
+
+---
+
+## 🚨 АВАРИЙНАЯ ОСТАНОВКА
+
+**Файл: `utils/emergency_stop.py`**
+```python
+import redis.asyncio as redis
+import os
+import asyncio
+
+async def trigger_emergency_stop() -> bool:
+    """Глобальная аварийная остановка всех воркеров"""
+    try:
+        client = redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"))
+        
+        # Устанавливаем флаг
+        await client.set("emergency:stop:global", "true", ex=3600)
+        
+        # Останавливаем всех воркеров
+        workers = await client.keys("worker:*:active")
+        for worker_key in workers:
+            worker_id = worker_key.split(":")[1]
+            await client.set(f"worker:{worker_id}:should_stop", "true", ex=3600)
+        
+        return True
+    except Exception as e:
+        print(f"Emergency stop error: {e}")
+        return False
+
+async def check_emergency_stop() -> bool:
+    """Проверка флага аварийной остановки"""
+    try:
+        client = redis.Redis.from_url(os.getenv("REDIS_URL", "redis://localhost:6379"))
+        return await client.exists("emergency:stop:global")
+    except:
+        return False
+```
+
+---
+
+## 📦 DOCKER КОНФИГУРАЦИЯ
+
+**Файл: `docker-compose.yml`**
+```yaml
+version: '3.9'
+
+services:
+  # Redis для очередей и кэша
+  redis:
+    image: redis:7-alpine
+    container_name: redis-taskpay
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+
+  # Worker 1
+  worker-1:
+    build: .
+    container_name: taskpay-worker-1
+    command: python -m agents.browser_worker --email acc1@taskpay.ru
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+      - REDIS_URL=redis://redis:6379
+      - MASTER_KEY=${MASTER_KEY}
+      - TASKPAY_EMAIL=acc1@taskpay.ru
+      - TASKPAY_PASSWORD=${ACC1_PASSWORD}
+      - PROXY=${PROXY_MOSCOW}
+      - WARMUP_MODE=true
+      - MAX_EARNINGS_PER_DAY=50
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+      - ./screenshots:/app/screenshots
+
+  # Worker 2
+  worker-2:
+    build: .
+    container_name: taskpay-worker-2
+    command: python -m agents.browser_worker --email acc2@taskpay.ru
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+      - REDIS_URL=redis://redis:6379
+      - MASTER_KEY=${MASTER_KEY}
+      - TASKPAY_EMAIL=acc2@taskpay.ru
+      - TASKPAY_PASSWORD=${ACC2_PASSWORD}
+      - PROXY=${PROXY_SPB}
+      - WARMUP_MODE=true
+      - MAX_EARNINGS_PER_DAY=50
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+      - ./screenshots:/app/screenshots
+
+  # Guardian мониторинг
+  guardian:
+    build: .
+    container_name: taskpay-guardian
+    command: python -m monitoring.ban_guardian
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+      - REDIS_URL=redis://redis:6379
+    restart: unless-stopped
+
+  # Telegram Bot + Web Dashboard
+  bot:
+    build: .
+    container_name: telegram-bot
+    command: uvicorn telegram.web_dashboard:app --host 0.0.0.0 --port 8080
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN}
+      - TELEGRAM_ADMIN_ID=${TELEGRAM_ADMIN_ID}
+      - REDIS_URL=redis://redis:6379
+      - MASTER_KEY=${MASTER_KEY}
+      - REPL_URL=${REPL_URL}
+    restart: unless-stopped
+    volumes:
+      - ./logs:/app/logs
+
+volumes:
+  redis_data:
+```
+
+**Файл: `Dockerfile`**
+```dockerfile
+FROM python:3.11-slim
+
+WORKDIR /app
+
+# Установка системных зависимостей
+RUN apt-get update && apt-get install -y \
+    wget \
+    gnupg \
+    xvfb \
+    && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | apt-key add - \
+    && echo "deb http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list \
+    && apt-get update \
+    && apt-get install -y google-chrome-stable \
+    && rm -rf /var/lib/apt/lists/*
+
+# Копирование зависимостей
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+
+# Установка Playwright
+RUN PLAYWRIGHT_BROWSERS_PATH=/app/playwright-browsers playwright install chromium
+
+# Копирование кода
+COPY . .
+
+# Создание папок
+RUN mkdir -p logs screenshots
+
+# Запуск
+CMD ["python", "main_production.py"]
+```
+
+---
+
+## 🎯 ГЛАВНЫЙ СКРИПТ ЗАПУСКА
+
+**Файл: `main_production.py`**
+```python
+#!/usr/bin/env python3
+import asyncio
+import logging
+import os
+from datetime import datetime
+
+from utils.redis_queue import RedisQueue
+from agents.browser_worker import BrowserWorker
+from monitoring.ban_guardian import BanGuardian
+from telegram.bot_main import start_bot
+import uvicorn
+
+# Логирование
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler(f"logs/main_{datetime.now().strftime('%Y-%m-%d')}.log"),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
+
+# Загрузка конфигурации
+TASKPAY_ACCOUNTS = json.loads(os.getenv('TASKPAY_ACCOUNTS', '[]'))
+PROXIES = [
+    os.getenv('PROXY_MOSCOW'),
+    os.getenv('PROXY_SPB')
+]
+
+async def initialize_system():
+    """Инициализация всей системы"""
+    logger.info("🔧 Initializing TaskPay Automation System v8.0")
+    
+    queue = RedisQueue()
+    
+    # Инициализация аккаунтов в Redis
+    await queue.set_metric("taskpay:accounts:all", json.dumps(TASKPAY_ACCOUNTS))
+    
+    # Инициализация метрик дня
+    await queue.set_metric("taskpay:tasks:today:count", "0", ttl=86400)
+    await queue.set_metric("taskpay:earnings:today", "0", ttl=86400)
+    
+    logger.info("✅ System initialized")
+
+async def launch_workers():
+    """Запуск всех воркеров"""
+    logger.info(f"👷 Launching {len(TASKPAY_ACCOUNTS)} workers")
+    
+    workers = []
+    for idx, account in enumerate(TASKPAY_ACCOUNTS):
+        # Каждому аккаунту свой прокси
+        proxy = PROXIES[idx % len(PROXIES)]
+        
+        worker = BrowserWorker(account, proxy)
+        task = asyncio.create_task(worker.run_forever())
+        workers.append(task)
+        
+        # Задержка между запуском воркеров
+        await asyncio.sleep(10)
+    
+    return workers
+
+async def launch_guardian():
+    """Запуск системы мониторинга"""
+    logger.info("👁️  Starting BanGuardian")
+    
+    guardian = BanGuardian()
+    
+    # Мониторинг каждого аккаунта
+    for account in TASKPAY_ACCOUNTS:
+        asyncio.create_task(guardian.watch_account(account))
+    
+    return guardian
+
+async def main():
+    """Главная функция"""
+    try:
+        # Инициализация
+        await initialize_system()
+        
+        # Запуск воркеров
+        workers = await launch_workers()
+        
+        # Запуск мониторинга
+        guardian = await launch_guardian()
+        
+        # Запуск Telegram бота (в отдельном потоке)
+        bot_task = asyncio.create_task(start_bot())
+        
+        # Запуск Web Dashboard
+        web_app_task = asyncio.create_task(
+            uvicorn.run(
+                "telegram.web_dashboard:app",
+                host="0.0.0.0",
+                port=int(os.getenv("PORT", 8080)),
+                log_level="info"
+            )
+        )
+        
+        logger.info("✅ All systems launched successfully!")
+        logger.info(f"📊 Web Dashboard: {os.getenv('REPL_URL', 'http://localhost:8080')}")
+        
+        # Бесконечный цикл
+        await asyncio.Event().wait()
+        
+    except KeyboardInterrupt:
+        logger.info("🛑 Shutting down...")
+    except Exception as e:
+        logger.critical(f"Critical error: {e}", exc_info=True)
+    finally:
+        # Cleanup
+        logger.info("💾 Saving state...")
+        await trigger_emergency_stop()
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+---
+
+## 🔧 ФИНАЛЬНАЯ КОНФИГУРАЦИЯ
+
+**Файл: `.env.example`**
+```bash
+# TaskPay Accounts (JSON array)
+TASKPAY_ACCOUNTS=[
+  {"email": "worker1@taskpay.ru", "password": "SecurePass123!"},
+  {"email": "worker2@taskpay.ru", "password": "SecurePass456!"}
+]
+
+# Mobile Proxies (4G/5G)
+PROXY_MOSCOW=http://user:pass@45.142.28.1:8080
+PROXY_SPB=http://user:pass@185.22.12.1:8080
+
+# Redis
+REDIS_URL=redis://localhost:6379
+
+# Telegram Bot
+TELEGRAM_BOT_TOKEN=123456:ABC-DEF1234ghIkl-zyx57W2v1u123ew11
+TELEGRAM_ADMIN_ID=123456789
+
+# Master Key for Auth
+MASTER_KEY=your-32-char-ultra-secret-key-change-this
+
+# Replit Auto-Config
+REPL_URL=auto  # Для Replit: auto, для сервера: ваш домен
+
+# Feature Flags (ПЕРВАЯ НЕДЕЛЯ - ОСТОРОЖНО!)
+WARMUP_MODE=true
+MAX_EARNINGS_PER_DAY=50  # 50₽ первую неделю, потом увеличить
+```
+
+---
+
+## ✅ ЧЕК-ЛИСТ ПЕРЕД ЗАПУСКОМ
+
+- [ ] **Установлены все зависимости**: `pip install -r requirements.txt && playwright install chromium`
+- [ ] **Настроен Redis**: `docker run -d -p 6379:6379 redis:7-alpine`
+- [ ] **Созданы 2+ тестовых аккаунта** TaskPay (не основные!)
+- [ ] **Куплены 2+ мобильных прокси** (4G/5G от провайдера)
+- [ ] **Настроен Telegram Bot** через @BotFather
+- [ ] **Установлен MASTER_KEY** (32+ случайных символа)
+- [ ] **Заполнен .env** по примеру выше
+- [ ] **Созданы папки**: `mkdir logs screenshots`
+- [ ] **Протестирован логин вручную**: `python -c "from automation.stealth_browser import TaskPayStealthBrowser; asyncio.run(test_login())"`
+- [ ] **Stealth score < 10** на bot.sannysoft.com
+- [ ] **WARMUP_MODE=true** для первой недели
+- [ ] **MAX_EARNINGS_PER_DAY=50** для первой недели
+
+---
+
+## 🚀 КОМАНДЫ ЗАПУСКА
+
+```bash
+# 1. Установка
+git clone https://github.com/thstt18-ai/OneShotProject7.git
+cd OneShotProject7
+pip install -r requirements.txt
+playwright install chromium
+# For Linux: playwright install-deps chromium
+
+# 2. Конфигурация
+cp .env.example .env
+# РЕДАКТИРУЙ .env!
+
+# 3. Запуск Redis
+docker run -d --name redis -p 6379:6379 redis:7-alpine
+
+# 4. Структура папок
+mkdir -p logs screenshots
+
+# 5. Первый тестовый запуск (1 аккаунт, вручную)
+python -c "
+import asyncio
+from automation.stealth_browser import TaskPayStealthBrowser
+async def test():
+    acc = {'email': 'test@taskpay.ru', 'password': 'test123'}
+    async with TaskPayStealthBrowser(acc) as browser:
+        if await browser.login():
+            print('✅ Login successful')
+            await browser.page.screenshot(path='screenshots/test_login.png')
+        else:
+            print('❌ Login failed')
+asyncio.run(test())
+"
+
+# 6. Полный запуск
+python main_production.py
+
+# ИЛИ через Docker
+docker-compose up --build -d
+
+# 7. Логи
+docker logs -f taskpay-worker-1 --tail=100 | grep -E "(BAN|ERROR|EARN|SUCCESS)"
+
+# 8. Мониторинг
+# Открой Telegram бот и нажми "Открыть панель управления"
+```
+
+---
+
+## 📈 МЕТРИКИ УСПЕХА
+
+| Метрика | Цель первую неделю | Цель после прогрева |
+|---------|-------------------|---------------------|
+| Ban Rate | **0%** (осторожно!) | **<1%** |
+| Success Rate | **>85%** | **>95%** |
+| Daily Earnings | **<50₽** (лимит!) | **>800₽** |
+| Tasks per day | **<10** (прогрев) | **30-50** |
+| Stealth Score | **<15** | **<10** |
+| Uptime | **>99%** | **>99.5%** |
+
+---
+
+## 🚨 ПЛАН ДЕЙСТВИЙ ПРИ БАНЕ
+
+1. **Автоматически**: `BanGuardian` триггерит `emergency_stop.py`
+2. **Telegram Alert**: Мгновенное уведомление админа
+3. **Скриншот**: Сохраняется `logs/ban_detected_{email}_{timestamp}.png`
+4. **Анализ**: Проверить `logs/` последние 5 минут
+5. **Пауза**: 24 часа минимум, потом анализ
+6. **Фикс**: Проверить selectors, увеличить задержки, сменить прокси
+7. **Возобновление**: `python emergency_resume.py` (создать скрипт)
+
+---
+
+**ВЫПОЛНЯТЬ ВСЕ ЗАДАЧИ БЕЗ ПРЕРЫВАНИЙ, БЕЗ ВОПРОСОВ. ПРИ ОШИБКАХ - АВТОМАТИЧЕСКИ ПЕРЕЗАПУСТИТЬ С БЭКОФФОМ. ЛОГИ ВЕЗДЕ.**
